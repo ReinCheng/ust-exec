@@ -1,0 +1,19 @@
+# data and outputs never committed
+data/
+runs/
+private/
+*.dbn
+*.dbn.zst
+*.parquet
+.env
+*.env
+secrets*
+# python
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.ipynb_checkpoints/
+.DS_Store
