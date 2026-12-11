@@ -1,7 +1,7 @@
 # Rules for every agent
 
 1. Research only. Never place orders, never touch credentials, `.env`, broker or execution configs.
-2. Order-book data is read-only in `~/Desktop/ust-alpha/data`; never write there, never commit data,
+2. Order-book data is read-only in the ust-alpha data folder (`USTEXEC_DATA_ROOT`); never write there, never commit data,
    `runs/` or anything with keys. No data downloads or purchases without the owner's approval.
 3. The desk cost table is private: read it only through `USTEXEC_DESK_COST_FILE`; never print,
    commit or publish its numbers or fitted size ranges. Reports state ratios and pass/fail only.

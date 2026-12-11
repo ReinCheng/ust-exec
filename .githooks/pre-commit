@@ -1,0 +1,8 @@
+#!/bin/sh
+# Block secrets, lint and type errors before every commit. Never bypass with --no-verify.
+set -e
+files=$(git diff --cached --name-only --diff-filter=ACM)
+[ -n "$files" ] && uv run --locked python scripts/scan_secrets.py $files
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy src

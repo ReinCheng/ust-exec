@@ -1,9 +1,10 @@
-# Read-only order-book data lives in the paused ust-alpha project. Never write there.
+# Order-book data is read-only and lives outside this repo, in the paused ust-alpha project's data
+# folder. Set USTEXEC_DATA_ROOT to that folder (default: ../ust-alpha/data beside this repo).
+# Paths below are relative to USTEXEC_DATA_ROOT. Never write there.
 [paths]
-ust_alpha_data = "~/Desktop/ust-alpha/data"
-mbo = "~/Desktop/ust-alpha/data/databento/D/ust_front2/mbo"   # 2026-10-29..2026-12-04, 8 roots, v.0 and v.1
-bbo_1s = "~/Desktop/ust-alpha/data/norm/v1/bbo-1s"            # 2025-11-30..2026-12-04
-tbbo = "~/Desktop/ust-alpha/data/norm/v1/tbbo"                # 2025-11-30..2026-12-04
-trades = "~/Desktop/ust-alpha/data/norm/v1/trades"
-definition = "~/Desktop/ust-alpha/data/norm/v1/definition"
+mbo = "databento/D/ust_front2/mbo"   # 2026-10-29..2026-12-04, 8 roots, v.0 and v.1
+bbo_1s = "norm/v1/bbo-1s"            # 2025-11-30..2026-12-04
+tbbo = "norm/v1/tbbo"                # 2025-11-30..2026-12-04
+trades = "norm/v1/trades"
+definition = "norm/v1/definition"
 # Desk cost table: private, read only through the environment variable USTEXEC_DESK_COST_FILE.

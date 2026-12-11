@@ -50,7 +50,7 @@ Two layers:
 | Top of book every second (bbo-1s) and trades with the book (tbbo) | 2025-11-30..2026-12-04 | longer-sample L1 models, regimes, out-of-sample checks |
 | Desk cost table (private) | - | the benchmark to beat; never printed or committed |
 
-All of it stays read-only in `~/Desktop/ust-alpha/data` (`configs/data.toml`). Five weeks of MBO data
+All of it stays read-only in the ust-alpha data folder (`USTEXEC_DATA_ROOT`, `configs/data.toml`). Five weeks of MBO data
 is short: it covers the December roll and no FOMC decision day. More MBO
 history needs a Databento quote and the owner's approval.
 
