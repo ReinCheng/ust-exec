@@ -102,7 +102,7 @@ class VOrder:
     arm_t: int = 0  # time the cross trigger first held (confirm_ms)
     arm_px: int = 0
     switched: bool = False  # the duration controller has handed the order to B0 mode
-    taken: dict[tuple[bool, int], tuple[int, int]] = field(
+    taken: dict[tuple[bool, int], tuple[Level, int]] = field(
         default_factory=dict
     )  # own ledger: (is_bid, px) -> (id(level), qty)
 
@@ -115,6 +115,7 @@ class VOrder:
 class Sim:
     tick: int
     latency_ns: int
+    prorata: float = 0.0  # share of each trade at a price allocated pro rata to size (ZT: 0.6)
     book: Book = field(default_factory=Book)
     orders: list[VOrder] = field(default_factory=list)
     active: list[VOrder] = field(default_factory=list)
@@ -134,13 +135,13 @@ class Sim:
     # ----- liquidity taking -------------------------------------------------------------------
     def _avail(self, o: VOrder, is_bid: bool, px: int, lvl: Level) -> int:
         t = o.taken.get((is_bid, px))
-        used = t[1] if t is not None and t[0] == id(lvl) else 0
+        used = t[1] if t is not None and t[0] is lvl else 0
         return max(0, lvl.qty - used)
 
     def _take(self, o: VOrder, is_bid: bool, px: int, lvl: Level, q: int) -> None:
         t = o.taken.get((is_bid, px))
-        used = t[1] if t is not None and t[0] == id(lvl) else 0
-        o.taken[(is_bid, px)] = (id(lvl), used + q)
+        used = t[1] if t is not None and t[0] is lvl else 0
+        o.taken[(is_bid, px)] = (lvl, used + q)
 
     def _far_touch(self, o: VOrder) -> tuple[int, int]:
         """Best far price with liquidity this order has not already taken, and that quantity."""
@@ -287,7 +288,23 @@ class Sim:
             credit = size if p.fill_haircut >= 1.0 else int(size * p.fill_haircut)
             cap = o.disp if o.disp > 0 else credit
             sliced = o.disp > 0
-            if px == o.rest_px:
+            if px == o.rest_px and self.prorata > 0:
+                # Partly pro-rata matching: a share of every trade at our price goes to us by size,
+                # the rest follows FIFO through the queue ahead of us.
+                shown = o.disp if o.disp > 0 else o.rem
+                lvl_q = self.book.level_qty(is_bid, px)
+                pr = int(self.prorata * credit * shown / (lvl_q + shown)) if lvl_q + shown else 0
+                fifo = credit - int(self.prorata * credit)
+                if oid in o.ahead:
+                    cut = min(size, o.ahead[oid])
+                    o.ahead[oid] -= cut
+                    o.ahead_qty -= cut
+                    got = pr
+                else:
+                    got = pr + (fifo if o.ahead_qty <= 0 else 0)
+                if got > 0:
+                    self._fill(o, o.rest_px, min(got, cap), passive=True)
+            elif px == o.rest_px:
                 if oid in o.ahead:
                     cut = min(size, o.ahead[oid])
                     o.ahead[oid] -= cut
@@ -496,13 +513,14 @@ def run(
     latency_ns: int = 1_000_000,
     next_dir: np.ndarray | None = None,
     race_prob: tuple[np.ndarray, np.ndarray] | None = None,
+    prorata: float = 0.0,
 ) -> list[VOrder]:
     """Replay one instrument-day. ``arrivals`` = (ts_recv ns, is_buy, contracts), sorted by time.
 
     ``next_dir`` (one value per exchange event) is look-ahead information used only by the
     diagnostic oracle policy; see ``next_mid_dir``.
     """
-    sim = Sim(tick=tick, latency_ns=latency_ns)
+    sim = Sim(tick=tick, latency_ns=latency_ns, prorata=prorata)
     book = sim.book
     act = recs["action"]
     side = recs["side"]

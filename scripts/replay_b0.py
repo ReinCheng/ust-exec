@@ -236,8 +236,16 @@ def wave2_policies(root: str) -> list[Policy]:
     return out
 
 
+PRORATA = {"ZT": 0.6}  # CME: ZT outrights match 40% FIFO / 60% pro rata (verify per period)
+
+
 def arrivals(
-    day: str, root: str, every_min: int, seed: int, sizes: list[int] | None = None
+    day: str,
+    root: str,
+    every_min: int,
+    seed: int,
+    sizes: list[int] | None = None,
+    jitter_s: float = 60.0,
 ) -> list[tuple[int, bool, int]]:
     d = datetime.strptime(day, "%Y%m%d").replace(tzinfo=NY)
     rng = random.Random(f"{seed}-{day}-{root}")
@@ -245,7 +253,7 @@ def arrivals(
     t = d.replace(hour=8)
     end = d.replace(hour=14, minute=56)
     while t < end:
-        jitter = timedelta(seconds=rng.uniform(0, 60))  # avoid exact clock marks
+        jitter = timedelta(seconds=rng.uniform(0, jitter_s))  # avoid exact clock marks
         ns = int((t + jitter).timestamp() * 1e9)
         for size in sizes or SIZES[root]:
             out.append((ns, True, size))
@@ -255,20 +263,29 @@ def arrivals(
 
 
 def one_day(
-    args: tuple[str, str, int, int, int, list[int] | None, list[str] | None, str],
+    args: tuple[str, str, int, int, int, list[int] | None, list[str] | None, str, float, bool],
 ) -> pd.DataFrame:
-    day, symbol, every, seed, lat_us, sizes, names, policy_set = args
+    day, symbol, every, seed, lat_us, sizes, names, policy_set, jitter_s, use_prorata = args
     root = symbol.split(".")[0]
     t0 = time.time()
     d = load_day(day, symbol)
-    arr = arrivals(day, root, every, seed, sizes)
+    arr = arrivals(day, root, every, seed, sizes, jitter_s)
     pool = {"wave2": lambda: wave2_policies(root), "race": lambda: RACE}.get(
         policy_set, lambda: SETS[policy_set]
     )()
     pols = [p for p in pool if names is None or p.name in names]
     nd = next_mid_dir(d.recs)
     rp = race_probs(day, root, d.recs) if policy_set == "race" else None
-    orders = run(d.recs, TICK[root], arr, pols, latency_ns=lat_us * 1000, next_dir=nd, race_prob=rp)
+    orders = run(
+        d.recs,
+        TICK[root],
+        arr,
+        pols,
+        latency_ns=lat_us * 1000,
+        next_dir=nd,
+        race_prob=rp,
+        prorata=PRORATA.get(root, 0.0) if use_prorata else 0.0,
+    )
     rows = []
     for o in orders:
         if not o.started or o.rem > 0:
@@ -310,10 +327,26 @@ def main() -> None:
     ap.add_argument("--dv01-k", type=float, nargs="+", help="order sizes in USD thousands of DV01")
     ap.add_argument("--policies", nargs="+", help="only these policy names")
     ap.add_argument("--set", default="b0", choices=sorted(SETS), help="policy set")
+    ap.add_argument("--jitter-s", type=float, default=60.0, help="arrival jitter window (s)")
+    ap.add_argument("--prorata", action="store_true", help="model ZT's partly pro-rata matching")
     a = ap.parse_args()
     root = a.symbol.split(".")[0]
     sizes = [max(1, round(k * 1000 / DV01_USD[root])) for k in a.dv01_k] if a.dv01_k else None
-    jobs = [(d, a.symbol, a.every, a.seed, a.latency_us, sizes, a.policies, a.set) for d in a.days]
+    jobs = [
+        (
+            d,
+            a.symbol,
+            a.every,
+            a.seed,
+            a.latency_us,
+            sizes,
+            a.policies,
+            a.set,
+            a.jitter_s,
+            a.prorata,
+        )
+        for d in a.days
+    ]
     with ProcessPoolExecutor(a.workers) as ex:
         df = pd.concat(list(ex.map(one_day, jobs)), ignore_index=True)
     out = REPO / "runs" / a.out
