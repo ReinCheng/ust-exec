@@ -1,0 +1,16 @@
+Average % cut vs B0 across the six sizes (positive = cheaper):
+root                UB    ZB    ZF    ZN    ZT  mean
+policy                                              
+ORACLE_next_move  63.7  41.2  23.3  45.5  -7.6  33.2
+slice10_never     25.2  28.4  34.7  28.8  48.5  33.1
+slice05_th3_fast  26.8  28.3  26.0  18.0  30.2  25.9
+slice10_th3       25.0  24.1  23.8  14.7  29.2  23.4
+slice05           19.1  20.6  20.7  12.0  18.4  18.2
+slice10_lf        15.8  20.7  20.7  12.3  21.1  18.1
+slice10           17.4  17.8  18.0   6.6  18.0  15.6
+slice10_fast      16.2  18.1  17.2   8.3  17.7  15.5
+slice15           15.0  16.3  19.0   6.8  17.1  14.8
+th+0.03_fast       6.9   8.4   2.4   8.2   9.6   7.1
+never_cross       -0.8   2.5  -0.7   4.5   5.8   2.3
+never_fast        -0.8   2.5  -0.7   4.5   5.8   2.3
+B0                 0.0   0.0   0.0   0.0   0.0   0.0
