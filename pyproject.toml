@@ -26,6 +26,7 @@ packages = ["src/ustexec"]
 [tool.ruff]
 line-length = 100
 target-version = "py315"
+extend-exclude = [".claude"]  # fleet tooling copied from ust-alpha, maintained there
 
 [tool.mypy]
 strict = true
