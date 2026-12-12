@@ -22,7 +22,9 @@ ROOTS = ["ZT", "ZF", "ZN", "ZB", "UB"]
 def load(wave: str, root: str) -> pd.DataFrame:
     d = pd.read_parquet(REPO / "runs" / wave / f"dev_{root}.parquet")
     d["root"] = root
-    d["dv01_k"] = (d["size"] * DV01_USD[root] / 1000).round(1)
+    raw = d["size"] * DV01_USD[root] / 1000
+    targets = np.array([1, 2.5, 5, 10, 25, 50])
+    d["dv01_k"] = targets[np.abs(raw.to_numpy()[:, None] - targets[None, :]).argmin(axis=1)]
     d["cost_bp"] = d["cost_ticks"] * TICK_USD[root] / DV01_USD[root]
     d["cost_usd"] = d["cost_ticks"] * TICK_USD[root] * d["size"]
     return d
