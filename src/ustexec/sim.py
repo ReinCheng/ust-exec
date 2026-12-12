@@ -37,6 +37,15 @@ class Policy:
     oracle: bool = (
         False  # DIAGNOSTIC ONLY (look-ahead): cross iff the next mid move goes against us
     )
+    last_lots: int = 0  # also cross when the far queue (contracts) <= last_lots (0 = off)
+    race_k: float = (
+        0.0  # also cross when far queue <= race_k * expected far depletion in one latency
+    )
+    hold_front: int = -1  # do not cross on the triggers while <= hold_front lots are ahead of us
+    partial_keep: bool = False  # keep the resting order (and its priority) while the IOC is out
+    limit_far: bool = False  # cross with a limit at the far price; the residual rests there
+    slice_frac: float = 0.0  # show at most slice_frac * the touch at join (0 = show everything)
+    fast_rejoin: bool = False  # after an IOC, re-join in the same message cycle (no extra latency)
 
 
 @dataclass(slots=True)
@@ -63,6 +72,7 @@ class VOrder:
     timed_out: bool = False
     t_done: int = 0
     started: bool = False
+    disp: int = 0  # displayed size still resting when slicing (0 = whole remainder shown)
     taken: dict[tuple[bool, int], tuple[int, int]] = field(
         default_factory=dict
     )  # own ledger: (is_bid, px) -> (id(level), qty)
@@ -85,6 +95,9 @@ class Sim:
     dirty: bool = False  # an order changed (fill or arrival) since the last decision pass
     next_pend: int = 1 << 62  # earliest pending action time
     next_dir: int = 0  # look-ahead for the oracle bound: sign of the next mid change after now
+    tau_ns: int = 100_000_000  # decay time of the traded-volume rate per side
+    dvol: dict[bool, float] = field(default_factory=lambda: {True: 0.0, False: 0.0})
+    dvol_t: dict[bool, int] = field(default_factory=lambda: {True: 0, False: 0})
 
     # ----- liquidity taking -------------------------------------------------------------------
     def _avail(self, o: VOrder, is_bid: bool, px: int, lvl: Level) -> int:
@@ -96,6 +109,27 @@ class Sim:
         t = o.taken.get((is_bid, px))
         used = t[1] if t is not None and t[0] == id(lvl) else 0
         o.taken[(is_bid, px)] = (id(lvl), used + q)
+
+    def _far_touch(self, o: VOrder) -> tuple[int, int]:
+        """Best far price with liquidity this order has not already taken, and that quantity."""
+        far_bid = not o.is_buy
+        side = self.book.bids if far_bid else self.book.asks
+        best = self.book.best_bid if far_bid else self.book.best_ask
+        if best and self._avail(o, far_bid, best, side[best]) > 0:
+            return best, self._avail(o, far_bid, best, side[best])
+        for px in self.book.prices(far_bid):
+            q = self._avail(o, far_bid, px, side[px])
+            if q > 0:
+                return px, q
+        return 0, 0
+
+    def depletion_in(self, is_bid: bool, ts: int, horizon_ns: int) -> float:
+        """Expected traded volume against resting orders on side ``is_bid`` over ``horizon_ns``."""
+        dt = ts - self.dvol_t[is_bid]
+        level = (
+            self.dvol[is_bid] * float(np.exp(-dt / self.tau_ns)) if dt > 0 else self.dvol[is_bid]
+        )
+        return level * horizon_ns / self.tau_ns
 
     def _sweep(self, o: VOrder, limit: int | None) -> int:
         """Take far-side depth up to ``limit`` (None = market). Returns quantity filled."""
@@ -130,6 +164,8 @@ class Sim:
         o.rem -= q
         if passive:
             o.passive_qty += q
+            if o.disp > 0:
+                o.disp = max(0, o.disp - q)
 
     def _cancel_rest(self, o: VOrder) -> None:
         for oid in o.ahead:
@@ -145,34 +181,48 @@ class Sim:
         o.ahead_qty = 0
         o.rest_px = 0
 
-    def _join(self, o: VOrder) -> None:
+    def _rest_at(self, o: VOrder, px: int) -> None:
+        """Rest at ``px`` on our own side, behind every real order already at that price."""
         self._cancel_rest(o)
-        px = self.book.best_bid if o.is_buy else self.book.best_ask
-        if px == 0:
-            return
-        lvl = (self.book.bids if o.is_buy else self.book.asks)[px]
+        lvl = (self.book.bids if o.is_buy else self.book.asks).get(px)
         o.rest_px = px
-        o.ahead = dict(lvl.orders)
-        o.ahead_qty = lvl.qty
+        o.ahead = dict(lvl.orders) if lvl is not None else {}
+        o.ahead_qty = lvl.qty if lvl is not None else 0
         o.n_join += 1
+        frac = o.policy.slice_frac
+        o.disp = min(o.rem, max(1, int(frac * o.ahead_qty))) if frac > 0 else 0
         for oid in o.ahead:
             self.owners.setdefault(oid, []).append(o)
 
+    def _join(self, o: VOrder) -> None:
+        px = self.book.best_bid if o.is_buy else self.book.best_ask
+        if px == 0:
+            self._cancel_rest(o)
+            return
+        self._rest_at(o, px)
+
     # ----- feed handlers ----------------------------------------------------------------------
-    def on_fill(self, oid: int, is_bid: bool, px: int, size: int) -> None:
+    def on_fill(self, oid: int, is_bid: bool, px: int, size: int, ts: int = 0) -> None:
         """A real resting order (side is_bid) was filled at px."""
+        dt = ts - self.dvol_t[is_bid]
+        decay = float(np.exp(-dt / self.tau_ns)) if dt > 0 else 1.0
+        self.dvol[is_bid] = self.dvol[is_bid] * decay + size
+        self.dvol_t[is_bid] = ts
         for o in self.active:
             if o.rest_px == 0 or o.is_buy != is_bid or o.rem <= 0:
                 continue
+            cap = o.disp if o.disp > 0 else size
             if px == o.rest_px:
                 if oid in o.ahead:
                     cut = min(size, o.ahead[oid])
                     o.ahead[oid] -= cut
                     o.ahead_qty -= cut
                 elif o.ahead_qty <= 0:
-                    self._fill(o, o.rest_px, size, passive=True)
+                    self._fill(o, o.rest_px, min(size, cap), passive=True)
             elif (px < o.rest_px) if o.is_buy else (px > o.rest_px):
-                self._fill(o, o.rest_px, size, passive=True)
+                self._fill(o, o.rest_px, min(size, cap), passive=True)
+            if o.policy.slice_frac > 0 and o.disp == 0 and o.rem > 0 and not o.pend_kind:
+                o.pend_kind, o.pend_t = "join", ts + self.latency_ns  # next slice, back of queue
 
     def on_change(self, oid: int, new_size: int) -> None:
         """After a Cancel or Modify: ``new_size`` is the size that keeps its priority (0 if none)."""
@@ -203,7 +253,8 @@ class Sim:
         kind = o.pend_kind
         o.pend_kind = ""
         if kind == "ioc":
-            keep = o.policy.keep_on_miss and o.rest_px != 0
+            p = o.policy
+            keep = (p.keep_on_miss or p.partial_keep) and o.rest_px != 0
             if not keep:
                 self._cancel_rest(o)
             o.n_ioc += 1
@@ -211,8 +262,11 @@ class Sim:
             if o.rem > 0:
                 if got == 0:
                     o.n_miss += 1
-                if not keep:
-                    o.pend_kind, o.pend_t = "join", ts + self.latency_ns
+                if p.limit_far:
+                    self._rest_at(o, o.pend_px)
+                elif not keep:
+                    o.pend_kind = "join"
+                    o.pend_t = ts if p.fast_rejoin else ts + self.latency_ns
         elif kind == "sweep":
             self._cancel_rest(o)
             self._sweep(o, None)
@@ -226,10 +280,13 @@ class Sim:
         if bb == 0 or ba == 0:
             return
         bq, aq = bk.level_qty(True, bb), bk.level_qty(False, ba)
-        own_px, far_px = (bb, ba) if o.is_buy else (ba, bb)
-        own_q, far_lvl = (bq, bk.asks[ba]) if o.is_buy else (aq, bk.bids[bb])
-        far_q = self._avail(o, not o.is_buy, far_px, far_lvl)
-        mine = o.rem if (p.include_own and o.rest_px == own_px) else 0
+        own_px = bb if o.is_buy else ba
+        own_q = bq if o.is_buy else aq
+        far_px, far_q = self._far_touch(o)
+        if far_px == 0:
+            return
+        shown = o.disp if o.disp > 0 else o.rem
+        mine = shown if (p.include_own and o.rest_px == own_px) else 0
         denom = own_q + mine + far_q
         imb = (own_q + mine) / denom if denom else 0.5
         micro = (
@@ -248,7 +305,7 @@ class Sim:
                 o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
             elif o.rest_px != own_px:
                 o.pend_kind, o.pend_t = "join", ts + self.latency_ns
-        elif imb >= p.theta or (p.size_k > 0 and far_q <= p.size_k * o.rem):
+        elif self._cross_now(o, ts, imb, far_q, far_px, own_px):
             o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
         elif o.rest_px == 0:
             o.pend_kind, o.pend_t = "join", ts + self.latency_ns
@@ -256,6 +313,26 @@ class Sim:
             moved_away = (own_px > o.rest_px) if o.is_buy else (own_px < o.rest_px)
             if moved_away:
                 o.pend_kind, o.pend_t = "join", ts + self.latency_ns
+
+    def _cross_now(
+        self, o: VOrder, ts: int, imb: float, far_q: int, far_px: int, own_px: int
+    ) -> bool:
+        p = o.policy
+        if o.rest_px and ((o.rest_px >= far_px) if o.is_buy else (o.rest_px <= far_px)):
+            return False  # already resting at (or through) the far price
+        if p.hold_front >= 0 and o.rest_px == own_px and o.ahead_qty <= p.hold_front:
+            return False  # near the front of the queue: keep the priority
+        if imb >= p.theta:
+            return True
+        if p.size_k > 0 and far_q <= p.size_k * o.rem:
+            return True
+        if p.last_lots > 0 and far_q <= p.last_lots:
+            return True
+        if p.race_k > 0:
+            expected = self.depletion_in(not o.is_buy, ts, self.latency_ns)
+            if far_q <= p.race_k * expected:
+                return True
+        return False
 
     def exec_due(self, ts: int) -> None:
         """Run actions that reach the exchange at or before ``ts``, before that event is applied."""
@@ -330,7 +407,7 @@ def run(
         at_start = bool(fl[k] & F_LAST)
         a = act[k]
         if a == b"F":
-            sim.on_fill(int(oid_a[k]), side[k] == b"B", int(px_a[k]), int(sz_a[k]))
+            sim.on_fill(int(oid_a[k]), side[k] == b"B", int(px_a[k]), int(sz_a[k]), int(ts_a[k]))
         elif a == b"A":
             book.add(int(oid_a[k]), side[k] == b"B", int(px_a[k]), int(sz_a[k]))
         elif a == b"C":

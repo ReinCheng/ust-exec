@@ -55,6 +55,36 @@ POLICIES = [
     Policy("ORACLE_next_move", theta=TH, stop_ticks=STOP, oracle=True),  # look-ahead upper bound
 ]
 
+# Wave 1 (2026-12-12): every rule-based idea from the AI brainstorm (research/BRAINSTORM_2026-12-12.md).
+_HI = min(TH + 0.08, 0.995)
+WAVE1 = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("cross_now", theta=0.0, stop_ticks=STOP),
+    Policy("ORACLE_next_move", theta=TH, stop_ticks=STOP, oracle=True),
+    Policy("never_cross", theta=1.01, stop_ticks=STOP),
+    Policy("th+0.03", theta=TH + 0.03, stop_ticks=STOP),
+    Policy("th+0.05", theta=TH + 0.05, stop_ticks=STOP),
+    Policy("th+0.08", theta=_HI, stop_ticks=STOP),
+    Policy("last5", theta=TH, stop_ticks=STOP, last_lots=5),
+    Policy("last20", theta=TH, stop_ticks=STOP, last_lots=20),
+    Policy("lastonly10", theta=1.01, stop_ticks=STOP, last_lots=10),
+    Policy("lastonly30", theta=1.01, stop_ticks=STOP, last_lots=30),
+    Policy("race2", theta=TH, stop_ticks=STOP, race_k=2.0),
+    Policy("race20", theta=TH, stop_ticks=STOP, race_k=20.0),
+    Policy("raceonly20", theta=1.01, stop_ticks=STOP, race_k=20.0),
+    Policy("raceonly50", theta=1.01, stop_ticks=STOP, race_k=50.0),
+    Policy("hold20", theta=TH, stop_ticks=STOP, hold_front=20),
+    Policy("hold100", theta=TH, stop_ticks=STOP, hold_front=100),
+    Policy("partial_keep", theta=TH, stop_ticks=STOP, partial_keep=True),
+    Policy("limit_far", theta=TH, stop_ticks=STOP, limit_far=True),
+    Policy("slice10", theta=TH, stop_ticks=STOP, slice_frac=0.10),
+    Policy("slice25", theta=TH, stop_ticks=STOP, slice_frac=0.25),
+    Policy("fast_rejoin", theta=TH, stop_ticks=STOP, fast_rejoin=True),
+    Policy("exclown", theta=TH, stop_ticks=STOP, include_own=False),
+    Policy("combo_lf_pk_th5", theta=TH + 0.05, stop_ticks=STOP, limit_far=True, partial_keep=True),
+]
+SETS = {"b0": POLICIES, "wave1": WAVE1}
+
 
 def arrivals(
     day: str, root: str, every_min: int, seed: int, sizes: list[int] | None = None
@@ -75,14 +105,14 @@ def arrivals(
 
 
 def one_day(
-    args: tuple[str, str, int, int, int, list[int] | None, list[str] | None],
+    args: tuple[str, str, int, int, int, list[int] | None, list[str] | None, str],
 ) -> pd.DataFrame:
-    day, symbol, every, seed, lat_us, sizes, names = args
+    day, symbol, every, seed, lat_us, sizes, names, policy_set = args
     root = symbol.split(".")[0]
     t0 = time.time()
     d = load_day(day, symbol)
     arr = arrivals(day, root, every, seed, sizes)
-    pols = [p for p in POLICIES if names is None or p.name in names]
+    pols = [p for p in SETS[policy_set] if names is None or p.name in names]
     nd = next_mid_dir(d.recs)
     orders = run(d.recs, TICK[root], arr, pols, latency_ns=lat_us * 1000, next_dir=nd)
     rows = []
@@ -125,10 +155,11 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--dv01-k", type=float, nargs="+", help="order sizes in USD thousands of DV01")
     ap.add_argument("--policies", nargs="+", help="only these policy names")
+    ap.add_argument("--set", default="b0", choices=sorted(SETS), help="policy set")
     a = ap.parse_args()
     root = a.symbol.split(".")[0]
     sizes = [max(1, round(k * 1000 / DV01_USD[root])) for k in a.dv01_k] if a.dv01_k else None
-    jobs = [(d, a.symbol, a.every, a.seed, a.latency_us, sizes, a.policies) for d in a.days]
+    jobs = [(d, a.symbol, a.every, a.seed, a.latency_us, sizes, a.policies, a.set) for d in a.days]
     with ProcessPoolExecutor(a.workers) as ex:
         df = pd.concat(list(ex.map(one_day, jobs)), ignore_index=True)
     out = REPO / "runs" / a.out

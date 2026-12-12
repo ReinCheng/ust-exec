@@ -105,3 +105,48 @@ def test_taken_liquidity_not_reused_by_same_order() -> None:
     stop_now = Policy("sweep", theta=1.01, stop_ticks=-1.0)
     orders = run(recs(rows), T, [(3_000_000, True, 8), (3_000_000, True, 4)], [stop_now], 500_000)
     assert sorted(o.cash for o in orders) == [44.0, 5 * 11.0 + 3 * 12.0]
+
+
+def test_last_lots_rule_crosses_on_absolute_size() -> None:
+    # Imbalance 100/(100+20) = 0.83 < 0.9, but the ask has only 20 lots <= last_lots 25: cross.
+    rows = [
+        ("A", "B", 1, 1000, 100),
+        ("A", "A", 3, 1100, 20),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+    ]
+    pol = Policy("last", theta=0.9, stop_ticks=1e9, include_own=False, last_lots=25)
+    o = run(recs(rows), T, [(2_000_000, True, 5)], [pol], 500_000)[0]
+    assert o.rem == 0 and o.passive_qty == 0 and o.cash == 5 * 11.0
+
+
+def test_limit_far_residual_rests_at_far_price_first_in_line() -> None:
+    # Buy 8 against a 5-lot ask: 5 fill at 1100, 3 rest at 1100. A later seller fills them there.
+    rows = [
+        ("A", "B", 1, 1000, 100),
+        ("A", "A", 3, 1100, 5),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+        ("C", "A", 3, 1100, 5),  # the ask level is gone (taken)
+        ("A", "B", 7, 1100, 50),  # a later bidder joins behind us at 1100
+        ("F", "B", 7, 1100, 3),  # a seller hits 1100: we were first, so we fill 3
+    ]
+    pol = Policy("lf", theta=0.8, stop_ticks=1e9, limit_far=True)
+    o = run(recs(rows), T, [(2_000_000, True, 8)], [pol], 500_000)[0]
+    assert o.rem == 0 and o.passive_qty == 3 and o.cash == 8 * 11.0
+
+
+def test_slicing_shows_only_part_of_the_order() -> None:
+    # Slice 10% of a 100-lot queue = 10 lots shown; a 30-lot fill behind us fills only 10.
+    rows = [
+        *BASE[:0],
+        ("A", "B", 1, 1000, 100),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 100),
+        ("A", "B", 4, 1000, 40),
+        ("F", "B", 4, 1000, 30),
+    ]
+    pol = Policy("slice", theta=1.01, stop_ticks=1e9, slice_frac=0.1, horizon_s=1e9)
+    o = run(recs(rows), T, [(2_000_000, True, 50)], [pol], 500_000)[0]
+    assert o.total - o.rem == 10
