@@ -15,3 +15,5 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   days, 5 contracts: `research/B0_REPLAY_2026-12-12.md`. B0 costs 0.04-0.09 tick vs arrival mid; a
   next-move oracle bound leaves only 0.03-0.06 tick of room; only a higher threshold helps (ZT, ZF clear).
   Test days untouched. B0 parameters live only in `private/desk_algo.toml`.
+- 2026-12-12: paused by the owner after the B0 replay. Resume with the fine threshold map, the depletion-race
+  predictor, pre-registration and one read of the test days.
