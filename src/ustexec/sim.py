@@ -52,9 +52,20 @@ class Policy:
     flip_model: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...], float] | None = None
     flip_p: float = 0.9
     race_q: float = 0.0  # threshold on P(far side clears within the race horizon) (0 = off)
-    behind_imb: float = (
-        -1.0
-    )  # rest one tick behind when our side's touch share <= behind_imb (-1 = off)
+    # Wave 4 (review round 1)
+    early_s: float = (
+        0.0  # for the first early_s seconds after arrival, cross only if imb >= early_theta
+    )
+    early_theta: float = 1.01
+    confirm_ms: float = (
+        0.0  # cross only if the trigger has held for confirm_ms at the same far price
+    )
+    adaptive_display: bool = False  # show all if R/Q <= 0.05, 10% of Q if <= 0.25, else 5% of Q
+    switch_s: float = 0.0  # after switch_s seconds, finish like B0: show all, cross at switch_theta
+    switch_theta: float = 1.01
+    fill_haircut: float = 1.0  # STRESS: credit only this fraction of each eligible print to us
+    tt_needs_front: bool = False  # STRESS: no trade-through credit while orders remain ahead of us
+    behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
     race_mode: str = (
         "replace"  # "replace" the imbalance trigger, "and" (filter it) or "or" (add to it)
     )
@@ -86,6 +97,11 @@ class VOrder:
     started: bool = False
     disp: int = 0  # displayed size still resting when slicing (0 = whole remainder shown)
     behind_ref: int = 0  # our side's best price when we chose to rest one tick behind it (0 = not)
+    pend_ref: int = 0  # behind_ref decided with a pending join
+    pend_q: int = 0  # own-side touch size seen when a join was decided (for the slice size)
+    arm_t: int = 0  # time the cross trigger first held (confirm_ms)
+    arm_px: int = 0
+    switched: bool = False  # the duration controller has handed the order to B0 mode
     taken: dict[tuple[bool, int], tuple[int, int]] = field(
         default_factory=dict
     )  # own ledger: (is_bid, px) -> (id(level), qty)
@@ -200,7 +216,22 @@ class Sim:
         o.ahead_qty = 0
         o.rest_px = 0
 
-    def _rest_at(self, o: VOrder, px: int) -> None:
+    def _display(self, o: VOrder, touch_q: int) -> int:
+        """Shown size for a new child (0 = show the whole remainder)."""
+        p = o.policy
+        if o.switched:
+            return 0
+        if p.adaptive_display:
+            d = o.rem / max(touch_q, 1)
+            if d <= 0.05:
+                return 0
+            frac = 0.10 if d <= 0.25 else 0.05
+            return min(o.rem, max(1, int(frac * touch_q)))
+        if p.slice_frac > 0:
+            return min(o.rem, max(1, int(p.slice_frac * touch_q)))
+        return 0
+
+    def _rest_at(self, o: VOrder, px: int, touch_q: int | None = None) -> None:
         """Rest at ``px`` on our own side, behind every real order already at that price."""
         self._cancel_rest(o)
         lvl = (self.book.bids if o.is_buy else self.book.asks).get(px)
@@ -208,27 +239,39 @@ class Sim:
         o.ahead = dict(lvl.orders) if lvl is not None else {}
         o.ahead_qty = lvl.qty if lvl is not None else 0
         o.n_join += 1
-        frac = o.policy.slice_frac
-        o.disp = min(o.rem, max(1, int(frac * o.ahead_qty))) if frac > 0 else 0
+        o.disp = self._display(o, o.ahead_qty if touch_q is None else touch_q)
         for oid in o.ahead:
             self.owners.setdefault(oid, []).append(o)
 
-    def _join(self, o: VOrder) -> None:
+    def _schedule_join(self, o: VOrder, ts: int, delay: int) -> None:
+        """Decide a join now (price and slice size from the book at ``ts``); it reaches the book later."""
         bk = self.book
         px = bk.best_bid if o.is_buy else bk.best_ask
+        o.pend_kind, o.pend_t = "join", ts + delay
+        o.pend_px, o.pend_ref, o.pend_q = px, 0, bk.level_qty(o.is_buy, px) if px else 0
+        if px and not o.switched and o.policy.behind_imb >= 0 and bk.best_bid and bk.best_ask:
+            far_q = bk.level_qty(not o.is_buy, bk.best_ask if o.is_buy else bk.best_bid)
+            if o.pend_q + far_q and o.pend_q / (o.pend_q + far_q) <= o.policy.behind_imb:
+                o.pend_ref = (
+                    px  # our side is thin: price likely moves our way; wait one tick behind
+                )
+                o.pend_px = px - self.tick if o.is_buy else px + self.tick
+
+    def _join(self, o: VOrder) -> None:
+        px = o.pend_px
         if px == 0:
             self._cancel_rest(o)
             return
-        o.behind_ref = 0
-        if o.policy.behind_imb >= 0 and bk.best_bid and bk.best_ask:
-            own_q = bk.level_qty(o.is_buy, px)
-            far_q = bk.level_qty(not o.is_buy, bk.best_ask if o.is_buy else bk.best_bid)
-            if own_q + far_q and own_q / (own_q + far_q) <= o.policy.behind_imb:
-                o.behind_ref = (
-                    px  # our side is thin: the price likely moves our way; wait one tick behind
-                )
-                px = px - self.tick if o.is_buy else px + self.tick
-        self._rest_at(o, px)
+        far = self.book.best_ask if o.is_buy else self.book.best_bid
+        if far and (
+            (px >= far) if o.is_buy else (px <= far)
+        ):  # book moved: our limit is marketable
+            self._cancel_rest(o)
+            self._sweep(o, px)
+            if o.rem <= 0:
+                return
+        o.behind_ref = o.pend_ref
+        self._rest_at(o, px, o.pend_q)
 
     # ----- feed handlers ----------------------------------------------------------------------
     def on_fill(self, oid: int, is_bid: bool, px: int, size: int, ts: int = 0) -> None:
@@ -240,18 +283,23 @@ class Sim:
         for o in self.active:
             if o.rest_px == 0 or o.is_buy != is_bid or o.rem <= 0:
                 continue
-            cap = o.disp if o.disp > 0 else size
+            p = o.policy
+            credit = size if p.fill_haircut >= 1.0 else int(size * p.fill_haircut)
+            cap = o.disp if o.disp > 0 else credit
+            sliced = o.disp > 0
             if px == o.rest_px:
                 if oid in o.ahead:
                     cut = min(size, o.ahead[oid])
                     o.ahead[oid] -= cut
                     o.ahead_qty -= cut
                 elif o.ahead_qty <= 0:
-                    self._fill(o, o.rest_px, min(size, cap), passive=True)
-            elif (px < o.rest_px) if o.is_buy else (px > o.rest_px):
-                self._fill(o, o.rest_px, min(size, cap), passive=True)
-            if o.policy.slice_frac > 0 and o.disp == 0 and o.rem > 0 and not o.pend_kind:
-                o.pend_kind, o.pend_t = "join", ts + self.latency_ns  # next slice, back of queue
+                    self._fill(o, o.rest_px, min(credit, cap), passive=True)
+            elif ((px < o.rest_px) if o.is_buy else (px > o.rest_px)) and not (
+                p.tt_needs_front and o.ahead_qty > 0
+            ):
+                self._fill(o, o.rest_px, min(credit, cap), passive=True)
+            if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
+                self._schedule_join(o, ts, self.latency_ns)  # next slice, back of queue
 
     def on_change(self, oid: int, new_size: int) -> None:
         """After a Cancel or Modify: ``new_size`` is the size that keeps its priority (0 if none)."""
@@ -294,8 +342,7 @@ class Sim:
                 if p.limit_far:
                     self._rest_at(o, o.pend_px)
                 elif not keep:
-                    o.pend_kind = "join"
-                    o.pend_t = ts if p.fast_rejoin else ts + self.latency_ns
+                    self._schedule_join(o, ts, 0 if p.fast_rejoin else self.latency_ns)
         elif kind == "sweep":
             self._cancel_rest(o)
             self._sweep(o, None)
@@ -328,21 +375,25 @@ class Sim:
         elif ts - o.t_arr >= int(p.horizon_s * 1e9):
             o.timed_out = True
             o.pend_kind, o.pend_t = "sweep", ts + self.latency_ns
+        elif p.switch_s > 0 and not o.switched and ts - o.t_arr >= int(p.switch_s * 1e9):
+            o.switched = True  # hand over to B0 mode: show everything again
+            if o.disp > 0:
+                self._schedule_join(o, ts, self.latency_ns)
         elif p.oracle:
             against = (self.next_dir > 0) if o.is_buy else (self.next_dir < 0)
             if against:
                 o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
             elif o.rest_px != own_px:
-                o.pend_kind, o.pend_t = "join", ts + self.latency_ns
+                self._schedule_join(o, ts, self.latency_ns)
         elif self._cross_now(o, ts, imb, far_q, far_px, own_px):
             o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
         elif o.rest_px == 0:
-            o.pend_kind, o.pend_t = "join", ts + self.latency_ns
+            self._schedule_join(o, ts, self.latency_ns)
         elif o.rest_px != own_px and not p.keep_on_miss:
             ref = o.behind_ref or o.rest_px
             moved_away = (own_px > ref) if o.is_buy else (own_px < ref)
             if moved_away:
-                o.pend_kind, o.pend_t = "join", ts + self.latency_ns
+                self._schedule_join(o, ts, self.latency_ns)
 
     def _cross_now(
         self, o: VOrder, ts: int, imb: float, far_q: int, far_px: int, own_px: int
@@ -350,6 +401,18 @@ class Sim:
         p = o.policy
         if o.rest_px and ((o.rest_px >= far_px) if o.is_buy else (o.rest_px <= far_px)):
             return False  # already resting at (or through) the far price
+        if o.switched:
+            return imb >= p.switch_theta
+        if p.early_s > 0 and ts - o.t_arr < int(p.early_s * 1e9) and imb < p.early_theta:
+            return False
+        if p.confirm_ms > 0:
+            if imb < p.theta:
+                o.arm_t = 0
+                return False
+            if o.arm_t == 0 or o.arm_px != far_px:
+                o.arm_t, o.arm_px = ts, far_px
+                return False
+            return ts - o.arm_t >= int(p.confirm_ms * 1e6)
         if p.hold_front >= 0 and o.rest_px == own_px and o.ahead_qty <= p.hold_front:
             return False  # near the front of the queue: keep the priority
         if p.race_q > 0:
@@ -387,6 +450,11 @@ class Sim:
                 self.dirty = True
             if o.pend_kind and o.pend_t < nxt:
                 nxt = o.pend_t
+            if o.arm_t and o.policy.confirm_ms > 0:
+                wake = o.arm_t + int(o.policy.confirm_ms * 1e6)
+                if wake <= ts:
+                    self.dirty = True  # a confirmation is due: make the next step decide
+                nxt = min(nxt, wake)
         self.next_pend = nxt
 
     def step(self, ts: int, tob_changed: bool) -> None:
@@ -411,6 +479,8 @@ class Sim:
                 still.append(o)
                 if o.pend_kind and o.pend_t < nxt:
                     nxt = o.pend_t
+                if o.arm_t and o.policy.confirm_ms > 0:  # wake up when the confirmation is due
+                    nxt = min(nxt, o.arm_t + int(o.policy.confirm_ms * 1e6))
             else:
                 o.t_done = ts
                 self._cancel_rest(o)

@@ -123,7 +123,46 @@ WAVE3 = [
         for b in (0.1, 0.2)
     ],
 ]
-SETS = {"b0": POLICIES, "wave1": WAVE1, "wave1b": WAVE1B, "wave2": [], "race": [], "wave3": WAVE3}
+# Wave 4 (after review round 1 and the slice / race / join-timing fixes).
+_S10N = {"theta": 1.01, "stop_ticks": STOP, "slice_frac": 0.10}
+WAVE4 = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("never_cross", theta=1.01, stop_ticks=STOP),
+    Policy("slice10_never", **_S10N),
+    Policy("slice05_never", theta=1.01, stop_ticks=STOP, slice_frac=0.05),
+    Policy("adapt_never", theta=1.01, stop_ticks=STOP, adaptive_display=True),
+    Policy("adapt_th3", theta=TH + 0.03, stop_ticks=STOP, adaptive_display=True),
+    Policy("early1_th5", theta=TH, stop_ticks=STOP, early_s=1.0, early_theta=TH + 0.05),
+    Policy("early1_never", theta=TH, stop_ticks=STOP, early_s=1.0, early_theta=1.01),
+    Policy("early5_never", theta=TH, stop_ticks=STOP, early_s=5.0, early_theta=1.01),
+    Policy("confirm2", theta=TH, stop_ticks=STOP, confirm_ms=2.0),
+    Policy("confirm5", theta=TH, stop_ticks=STOP, confirm_ms=5.0),
+    Policy("slice10_never_sw60", **_S10N, switch_s=60.0, switch_theta=TH),
+    Policy("slice10_never_sw120", **_S10N, switch_s=120.0, switch_theta=TH),
+    Policy("slice10_never_sw300", **_S10N, switch_s=300.0, switch_theta=TH),
+    Policy(
+        "adapt_never_sw120",
+        theta=1.01,
+        stop_ticks=STOP,
+        adaptive_display=True,
+        switch_s=120.0,
+        switch_theta=TH,
+    ),
+    # stress twins (pessimistic fills), each paired with B0 under the same stress
+    Policy("STRESS_h50_B0", theta=TH, stop_ticks=STOP, fill_haircut=0.5),
+    Policy("STRESS_h50_slice10_never", **_S10N, fill_haircut=0.5),
+    Policy("STRESS_ttf_B0", theta=TH, stop_ticks=STOP, tt_needs_front=True),
+    Policy("STRESS_ttf_slice10_never", **_S10N, tt_needs_front=True),
+]
+SETS = {
+    "b0": POLICIES,
+    "wave1": WAVE1,
+    "wave1b": WAVE1B,
+    "wave2": [],
+    "race": [],
+    "wave3": WAVE3,
+    "wave4": WAVE4,
+}
 
 RACE = [
     Policy("B0", theta=TH, stop_ticks=STOP),
@@ -159,7 +198,9 @@ def race_probs(day: str, root: str, recs: np.ndarray) -> tuple[np.ndarray, np.nd
     from ustexec.race import event_features
 
     obj = pickle.loads((REPO / "runs" / "flip" / f"race_{root}.pkl").read_bytes())
-    m = obj["models"][1 - obj["folds"][day]] if day in obj["folds"] else obj["models"][0]
+    # train_race fits models[f] on days NOT in fold f, so a day in fold f is scored by models[f].
+    assert day in obj["folds"], "race model is only for development days"
+    m = obj["models"][obj["folds"][day]]
     xb, xa = event_features(recs, TICK[root])
     return m.predict_proba(xb)[:, 1], m.predict_proba(xa)[:, 1]
 

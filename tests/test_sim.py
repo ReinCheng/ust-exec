@@ -185,3 +185,25 @@ def test_slice_does_not_fill_after_it_is_done() -> None:
     pol = Policy("slice", theta=1.01, stop_ticks=1e9, slice_frac=0.1, horizon_s=1e9)
     o = run(out, T, [(2_000_000, True, 50)], [pol], 500_000)[0]
     assert o.total - o.rem == 10
+
+
+def test_confirm_delays_the_cross_until_the_trigger_holds() -> None:
+    # Imbalance is 0.95 from the start; with confirm 5 ms the cross waits until 5 ms have passed.
+    rows = [("A", "B", 1, 1000, 95), ("A", "A", 3, 1100, 5)] + [("N", "N", 0, 0, 0)] * 8
+    pol = Policy("c", theta=0.9, stop_ticks=1e9, confirm_ms=5.0)
+    o = run(recs(rows), T, [(2_000_000, True, 2)], [pol], 500_000)[0]
+    assert o.rem == 0 and o.t_done >= 2_000_000 + 5_000_000
+
+
+def test_fill_haircut_halves_passive_credit() -> None:
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 10),
+        ("A", "B", 4, 1000, 40),
+        ("F", "B", 4, 1000, 8),
+    ]
+    pol = Policy("h", theta=1.01, stop_ticks=1e9, fill_haircut=0.5, horizon_s=1e9)
+    o = run(recs(rows), T, [(2_000_000, True, 10)], [pol], 500_000)[0]
+    assert o.total - o.rem == 4
