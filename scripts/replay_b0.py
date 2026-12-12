@@ -10,6 +10,7 @@ from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+import numpy as np
 import pandas as pd
 
 from ustexec.mbo import REPO, load_day
@@ -83,7 +84,83 @@ WAVE1 = [
     Policy("exclown", theta=TH, stop_ticks=STOP, include_own=False),
     Policy("combo_lf_pk_th5", theta=TH + 0.05, stop_ticks=STOP, limit_far=True, partial_keep=True),
 ]
-SETS = {"b0": POLICIES, "wave1": WAVE1}
+# Wave 1b: combinations suggested by wave 1 (small orders: stricter or no imbalance cross; large: slicing).
+WAVE1B = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("ORACLE_next_move", theta=TH, stop_ticks=STOP, oracle=True),
+    Policy("never_cross", theta=1.01, stop_ticks=STOP),
+    Policy("never_fast", theta=1.01, stop_ticks=STOP, fast_rejoin=True),
+    Policy("th+0.03_fast", theta=TH + 0.03, stop_ticks=STOP, fast_rejoin=True),
+    Policy("slice05", theta=TH, stop_ticks=STOP, slice_frac=0.05),
+    Policy("slice10", theta=TH, stop_ticks=STOP, slice_frac=0.10),
+    Policy("slice15", theta=TH, stop_ticks=STOP, slice_frac=0.15),
+    Policy("slice10_th3", theta=TH + 0.03, stop_ticks=STOP, slice_frac=0.10),
+    Policy("slice10_fast", theta=TH, stop_ticks=STOP, slice_frac=0.10, fast_rejoin=True),
+    Policy("slice10_never", theta=1.01, stop_ticks=STOP, slice_frac=0.10),
+    Policy("slice10_lf", theta=TH, stop_ticks=STOP, slice_frac=0.10, limit_far=True),
+    Policy("slice05_th3_fast", theta=TH + 0.03, stop_ticks=STOP, slice_frac=0.05, fast_rejoin=True),
+]
+SETS = {"b0": POLICIES, "wave1": WAVE1, "wave1b": WAVE1B, "wave2": [], "race": []}
+
+RACE = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("ORACLE_next_move", theta=TH, stop_ticks=STOP, oracle=True),
+    Policy("never_cross", theta=1.01, stop_ticks=STOP),
+    Policy("slice10", theta=TH, stop_ticks=STOP, slice_frac=0.10),
+    *[
+        Policy(f"race{int(q * 100):02d}", theta=TH, stop_ticks=STOP, race_q=q)
+        for q in (0.1, 0.2, 0.3, 0.45, 0.6)
+    ],
+    *[
+        Policy(
+            f"race{int(q * 100):02d}_slice10", theta=TH, stop_ticks=STOP, race_q=q, slice_frac=0.10
+        )
+        for q in (0.2, 0.3, 0.45)
+    ],
+]
+
+
+def race_probs(day: str, root: str, recs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Cross-fitted race probabilities per event (model trained on the other fold of days)."""
+    import pickle
+
+    from ustexec.race import event_features
+
+    obj = pickle.loads((REPO / "runs" / "flip" / f"race_{root}.pkl").read_bytes())
+    m = obj["models"][1 - obj["folds"][day]] if day in obj["folds"] else obj["models"][0]
+    xb, xa = event_features(recs, TICK[root])
+    return m.predict_proba(xb)[:, 1], m.predict_proba(xa)[:, 1]
+
+
+def wave2_policies(root: str) -> list[Policy]:
+    """Wave 2: the fitted flip model (runs/flip/model_<root>.json, development days only)."""
+    import json
+
+    m = json.loads((REPO / "runs" / "flip" / f"model_{root}.json").read_text())
+    fm = (tuple(m["mean"]), tuple(m["scale"]), tuple(m["coef"]), float(m["intercept"]))
+    out = [
+        Policy("B0", theta=TH, stop_ticks=STOP),
+        Policy("ORACLE_next_move", theta=TH, stop_ticks=STOP, oracle=True),
+        Policy("never_cross", theta=1.01, stop_ticks=STOP),
+    ]
+    for pstar in (0.75, 0.85, 0.9, 0.95):
+        out.append(
+            Policy(
+                f"flip{int(pstar * 100)}", theta=TH, stop_ticks=STOP, flip_model=fm, flip_p=pstar
+            )
+        )
+    for pstar in (0.85, 0.9):
+        out.append(
+            Policy(
+                f"flip{int(pstar * 100)}_slice10",
+                theta=TH,
+                stop_ticks=STOP,
+                flip_model=fm,
+                flip_p=pstar,
+                slice_frac=0.10,
+            )
+        )
+    return out
 
 
 def arrivals(
@@ -112,9 +189,13 @@ def one_day(
     t0 = time.time()
     d = load_day(day, symbol)
     arr = arrivals(day, root, every, seed, sizes)
-    pols = [p for p in SETS[policy_set] if names is None or p.name in names]
+    pool = {"wave2": lambda: wave2_policies(root), "race": lambda: RACE}.get(
+        policy_set, lambda: SETS[policy_set]
+    )()
+    pols = [p for p in pool if names is None or p.name in names]
     nd = next_mid_dir(d.recs)
-    orders = run(d.recs, TICK[root], arr, pols, latency_ns=lat_us * 1000, next_dir=nd)
+    rp = race_probs(day, root, d.recs) if policy_set == "race" else None
+    orders = run(d.recs, TICK[root], arr, pols, latency_ns=lat_us * 1000, next_dir=nd, race_prob=rp)
     rows = []
     for o in orders:
         if not o.started or o.rem > 0:

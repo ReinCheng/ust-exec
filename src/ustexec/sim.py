@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ustexec.book import F_LAST, Book, Level
+from ustexec.features import Flow, features
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,6 +47,11 @@ class Policy:
     limit_far: bool = False  # cross with a limit at the far price; the residual rests there
     slice_frac: float = 0.0  # show at most slice_frac * the touch at join (0 = show everything)
     fast_rejoin: bool = False  # after an IOC, re-join in the same message cycle (no extra latency)
+    # Wave 2: fitted logistic model of P(next move goes against a resting order); cross when >= flip_p.
+    # (mean, scale, coef) tuples follow ustexec.features.FEATURES; replaces the imbalance trigger.
+    flip_model: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...], float] | None = None
+    flip_p: float = 0.9
+    race_q: float = 0.0  # cross when P(far side clears within the race horizon) >= race_q (0 = off)
 
 
 @dataclass(slots=True)
@@ -98,6 +104,9 @@ class Sim:
     tau_ns: int = 100_000_000  # decay time of the traded-volume rate per side
     dvol: dict[bool, float] = field(default_factory=lambda: {True: 0.0, False: 0.0})
     dvol_t: dict[bool, int] = field(default_factory=lambda: {True: 0, False: 0})
+    flow: Flow = field(default_factory=Flow)
+    race_now: tuple[float, float] = (0.0, 0.0)  # (resting bid, resting ask) race probabilities now
+    last_move_ts: int = 0
 
     # ----- liquidity taking -------------------------------------------------------------------
     def _avail(self, o: VOrder, is_bid: bool, px: int, lvl: Level) -> int:
@@ -322,7 +331,15 @@ class Sim:
             return False  # already resting at (or through) the far price
         if p.hold_front >= 0 and o.rest_px == own_px and o.ahead_qty <= p.hold_front:
             return False  # near the front of the queue: keep the priority
-        if imb >= p.theta:
+        if p.race_q > 0:
+            return (self.race_now[0] if o.is_buy else self.race_now[1]) >= p.race_q
+        if p.flip_model is not None:
+            mu, sd, coef, b = p.flip_model
+            x = features(self.book, self.flow, o.is_buy, ts, self.last_move_ts, self.tick)
+            z = b + sum(c * (v - m) / s for c, v, m, s in zip(coef, x, mu, sd, strict=True))
+            if 1.0 / (1.0 + np.exp(-z)) >= p.flip_p:
+                return True
+        elif imb >= p.theta:
             return True
         if p.size_k > 0 and far_q <= p.size_k * o.rem:
             return True
@@ -381,6 +398,7 @@ def run(
     policies: list[Policy],
     latency_ns: int = 1_000_000,
     next_dir: np.ndarray | None = None,
+    race_prob: tuple[np.ndarray, np.ndarray] | None = None,
 ) -> list[VOrder]:
     """Replay one instrument-day. ``arrivals`` = (ts_recv ns, is_buy, contracts), sorted by time.
 
@@ -407,11 +425,20 @@ def run(
         at_start = bool(fl[k] & F_LAST)
         a = act[k]
         if a == b"F":
-            sim.on_fill(int(oid_a[k]), side[k] == b"B", int(px_a[k]), int(sz_a[k]), int(ts_a[k]))
+            is_bid = side[k] == b"B"
+            if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
+                sim.flow.on("trade", is_bid, int(sz_a[k]), int(ts_a[k]))
+            sim.on_fill(int(oid_a[k]), is_bid, int(px_a[k]), int(sz_a[k]), int(ts_a[k]))
         elif a == b"A":
-            book.add(int(oid_a[k]), side[k] == b"B", int(px_a[k]), int(sz_a[k]))
+            is_bid = side[k] == b"B"
+            book.add(int(oid_a[k]), is_bid, int(px_a[k]), int(sz_a[k]))
+            if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
+                sim.flow.on("add", is_bid, int(sz_a[k]), int(ts_a[k]))
         elif a == b"C":
             oid = int(oid_a[k])
+            cloc = book.where.get(oid)
+            if cloc is not None and cloc[1] == (book.best_bid if cloc[0] else book.best_ask):
+                sim.flow.on("cancel", cloc[0], int(sz_a[k]), int(ts_a[k]))
             book.remove(oid, int(sz_a[k]))
             if oid in sim.owners:
                 sim.on_change(oid, book.order_size(oid))
@@ -432,8 +459,12 @@ def run(
         ev += 1
         if next_dir is not None:
             sim.next_dir = int(next_dir[ev])
+        if race_prob is not None:
+            sim.race_now = (float(race_prob[0][ev]), float(race_prob[1][ev]))
         bb, ba = book.best_bid, book.best_ask
         tob = (bb, ba, book.level_qty(True, bb), book.level_qty(False, ba))
+        if bb + ba != last_tob[0] + last_tob[1]:
+            sim.last_move_ts = ts
         changed = tob != last_tob
         last_tob = tob
         while nxt < len(pending) and pending[nxt][0] <= ts:
