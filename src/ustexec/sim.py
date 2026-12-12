@@ -182,6 +182,9 @@ class Sim:
             o.passive_qty += q
             if o.disp > 0:
                 o.disp = max(0, o.disp - q)
+                if o.disp == 0:
+                    # The shown slice is done: it is no longer in the book until the next slice joins.
+                    self._cancel_rest(o)
 
     def _cancel_rest(self, o: VOrder) -> None:
         for oid in o.ahead:

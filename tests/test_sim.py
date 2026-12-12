@@ -168,3 +168,20 @@ def test_rest_one_tick_behind_when_own_side_is_thin() -> None:
     pol = Policy("behind", theta=1.01, stop_ticks=1e9, behind_imb=0.2, horizon_s=1e9)
     o = run(recs(rows), T, [(2_000_000, True, 4)], [pol], 500_000)[0]
     assert o.rem == 0 and o.cash == 4 * 9.0
+
+
+def test_slice_does_not_fill_after_it_is_done() -> None:
+    # 10-lot slice; a 30-lot print fills 10. A second print in the same event must not fill more.
+    rows = [
+        ("A", "B", 1, 1000, 100),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 100),
+    ]
+    out = np.zeros(len(rows) + 2, dtype=DT)
+    out[: len(rows)] = recs(rows)
+    out[len(rows)] = (b"F", b"B", 9, 900, 30, 0, 9_000_000)  # trade-through, same event...
+    out[len(rows) + 1] = (b"F", b"B", 9, 900, 30, F_LAST, 9_000_000)  # ...second print
+    pol = Policy("slice", theta=1.01, stop_ticks=1e9, slice_frac=0.1, horizon_s=1e9)
+    o = run(out, T, [(2_000_000, True, 50)], [pol], 500_000)[0]
+    assert o.total - o.rem == 10
