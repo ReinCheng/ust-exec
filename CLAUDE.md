@@ -23,3 +23,8 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   `research/BRAINSTORM_2026-12-12.md`. Consensus 25-35% realistic, 50% only for ZT/large orders. Next: no-code
   runs (never-cross, theta grid by size, latency), simulator fixes (IOC loop, re-join timing, ZT pro-rata),
   attribution, then ideas 1-3; Antigravity retry queued.
+- 2026-12-12 night: owner's goal = the best algo this data supports, iterate until confident (latency 0.5-1 ms,
+  no fees). Waves: wave1 (all rule ideas), wave1b (slicing combos), race model (filter), wave3 (rest behind).
+  Slice overfill bug fixed in 1f3feeb: ALL slicing results before it are invalid; re-run chain writes
+  runs/{wave1b,wave3,wave1fix,race,latency}. Hostile reviews (Codex 6.3 Astra, Fable, Grok) in runs/review1/.
+  Cross-validated aggregate (pre-fix) was 32%; must be recomputed.
