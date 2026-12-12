@@ -24,6 +24,10 @@ TICK = {
     "ZB": 31_250_000,
     "UB": 31_250_000,
 }
+# Front-contract futures DV01, USD per contract per bp (CTD / conversion factor, median 2026-10-29..12-11,
+# from ust-alpha's basis pipeline). Used to turn DV01 targets into contracts.
+DV01_USD = {"ZT": 36.2, "ZF": 41.0, "ZN": 61.6, "TN": 82.7, "ZB": 127.7, "UB": 162.2}
+TICK_USD = {"ZT": 7.8125, "ZF": 7.8125, "ZN": 15.625, "TN": 15.625, "ZB": 31.25, "UB": 31.25}
 SIZES = {
     "ZT": [5, 50, 250],
     "ZF": [10, 100, 500],
@@ -52,7 +56,9 @@ POLICIES = [
 ]
 
 
-def arrivals(day: str, root: str, every_min: int, seed: int) -> list[tuple[int, bool, int]]:
+def arrivals(
+    day: str, root: str, every_min: int, seed: int, sizes: list[int] | None = None
+) -> list[tuple[int, bool, int]]:
     d = datetime.strptime(day, "%Y%m%d").replace(tzinfo=NY)
     rng = random.Random(f"{seed}-{day}-{root}")
     out = []
@@ -61,21 +67,24 @@ def arrivals(day: str, root: str, every_min: int, seed: int) -> list[tuple[int, 
     while t < end:
         jitter = timedelta(seconds=rng.uniform(0, 60))  # avoid exact clock marks
         ns = int((t + jitter).timestamp() * 1e9)
-        for size in SIZES[root]:
+        for size in sizes or SIZES[root]:
             out.append((ns, True, size))
             out.append((ns, False, size))
         t += timedelta(minutes=every_min)
     return out
 
 
-def one_day(args: tuple[str, str, int, int, int]) -> pd.DataFrame:
-    day, symbol, every, seed, lat_us = args
+def one_day(
+    args: tuple[str, str, int, int, int, list[int] | None, list[str] | None],
+) -> pd.DataFrame:
+    day, symbol, every, seed, lat_us, sizes, names = args
     root = symbol.split(".")[0]
     t0 = time.time()
     d = load_day(day, symbol)
-    arr = arrivals(day, root, every, seed)
+    arr = arrivals(day, root, every, seed, sizes)
+    pols = [p for p in POLICIES if names is None or p.name in names]
     nd = next_mid_dir(d.recs)
-    orders = run(d.recs, TICK[root], arr, POLICIES, latency_ns=lat_us * 1000, next_dir=nd)
+    orders = run(d.recs, TICK[root], arr, pols, latency_ns=lat_us * 1000, next_dir=nd)
     rows = []
     for o in orders:
         if not o.started or o.rem > 0:
@@ -114,8 +123,12 @@ def main() -> None:
     ap.add_argument("--latency-us", type=int, default=1000)
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--dv01-k", type=float, nargs="+", help="order sizes in USD thousands of DV01")
+    ap.add_argument("--policies", nargs="+", help="only these policy names")
     a = ap.parse_args()
-    jobs = [(d, a.symbol, a.every, a.seed, a.latency_us) for d in a.days]
+    root = a.symbol.split(".")[0]
+    sizes = [max(1, round(k * 1000 / DV01_USD[root])) for k in a.dv01_k] if a.dv01_k else None
+    jobs = [(d, a.symbol, a.every, a.seed, a.latency_us, sizes, a.policies) for d in a.days]
     with ProcessPoolExecutor(a.workers) as ex:
         df = pd.concat(list(ex.map(one_day, jobs)), ignore_index=True)
     out = REPO / "runs" / a.out
