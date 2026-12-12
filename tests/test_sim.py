@@ -150,3 +150,21 @@ def test_slicing_shows_only_part_of_the_order() -> None:
     pol = Policy("slice", theta=1.01, stop_ticks=1e9, slice_frac=0.1, horizon_s=1e9)
     o = run(recs(rows), T, [(2_000_000, True, 50)], [pol], 500_000)[0]
     assert o.total - o.rem == 10
+
+
+def test_rest_one_tick_behind_when_own_side_is_thin() -> None:
+    # Bid 5 vs ask 95: our share 0.05 <= 0.2, so a buy rests at 900. The bid clears, sellers hit 900:
+    # we were first at 900 and fill there (better than the arrival bid).
+    rows = [
+        ("A", "B", 1, 1000, 5),
+        ("A", "A", 3, 1100, 95),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+        ("F", "B", 1, 1000, 5),
+        ("C", "B", 1, 1000, 5),
+        ("A", "B", 8, 900, 40),
+        ("F", "B", 8, 900, 4),
+    ]
+    pol = Policy("behind", theta=1.01, stop_ticks=1e9, behind_imb=0.2, horizon_s=1e9)
+    o = run(recs(rows), T, [(2_000_000, True, 4)], [pol], 500_000)[0]
+    assert o.rem == 0 and o.cash == 4 * 9.0

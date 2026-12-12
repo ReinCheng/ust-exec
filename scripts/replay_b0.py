@@ -100,22 +100,54 @@ WAVE1B = [
     Policy("slice10_lf", theta=TH, stop_ticks=STOP, slice_frac=0.10, limit_far=True),
     Policy("slice05_th3_fast", theta=TH + 0.03, stop_ticks=STOP, slice_frac=0.05, fast_rejoin=True),
 ]
-SETS = {"b0": POLICIES, "wave1": WAVE1, "wave1b": WAVE1B, "wave2": [], "race": []}
-
-RACE = [
+# Wave 3: rest one tick behind when our side of the touch is thin (ChatGPT 15, Codex 16, Gemini B).
+WAVE3 = [
     Policy("B0", theta=TH, stop_ticks=STOP),
-    Policy("ORACLE_next_move", theta=TH, stop_ticks=STOP, oracle=True),
-    Policy("never_cross", theta=1.01, stop_ticks=STOP),
-    Policy("slice10", theta=TH, stop_ticks=STOP, slice_frac=0.10),
+    Policy("slice10_never", theta=1.01, stop_ticks=STOP, slice_frac=0.10),
     *[
-        Policy(f"race{int(q * 100):02d}", theta=TH, stop_ticks=STOP, race_q=q)
-        for q in (0.1, 0.2, 0.3, 0.45, 0.6)
+        Policy(f"behind{int(b * 100):02d}", theta=TH, stop_ticks=STOP, behind_imb=b)
+        for b in (0.1, 0.2, 0.3)
+    ],
+    *[
+        Policy(f"behind{int(b * 100):02d}_never", theta=1.01, stop_ticks=STOP, behind_imb=b)
+        for b in (0.1, 0.2)
     ],
     *[
         Policy(
-            f"race{int(q * 100):02d}_slice10", theta=TH, stop_ticks=STOP, race_q=q, slice_frac=0.10
+            f"behind{int(b * 100):02d}_slice10_never",
+            theta=1.01,
+            stop_ticks=STOP,
+            behind_imb=b,
+            slice_frac=0.10,
         )
-        for q in (0.2, 0.3, 0.45)
+        for b in (0.1, 0.2)
+    ],
+]
+SETS = {"b0": POLICIES, "wave1": WAVE1, "wave1b": WAVE1B, "wave2": [], "race": [], "wave3": WAVE3}
+
+RACE = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("never_cross", theta=1.01, stop_ticks=STOP),
+    Policy("slice10_never", theta=1.01, stop_ticks=STOP, slice_frac=0.10),
+    *[
+        Policy(f"and{int(q * 100):02d}", theta=TH, stop_ticks=STOP, race_q=q, race_mode="and")
+        for q in (0.05, 0.1, 0.2, 0.35)
+    ],
+    *[
+        Policy(f"or{int(q * 100):02d}", theta=TH, stop_ticks=STOP, race_q=q, race_mode="or")
+        for q in (0.7, 0.85)
+    ],
+    *[Policy(f"only{int(q * 100):02d}", theta=TH, stop_ticks=STOP, race_q=q) for q in (0.8, 0.9)],
+    *[
+        Policy(
+            f"and{int(q * 100):02d}_slice10",
+            theta=TH,
+            stop_ticks=STOP,
+            race_q=q,
+            race_mode="and",
+            slice_frac=0.10,
+        )
+        for q in (0.1, 0.2)
     ],
 ]
 

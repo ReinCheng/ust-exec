@@ -51,7 +51,13 @@ class Policy:
     # (mean, scale, coef) tuples follow ustexec.features.FEATURES; replaces the imbalance trigger.
     flip_model: tuple[tuple[float, ...], tuple[float, ...], tuple[float, ...], float] | None = None
     flip_p: float = 0.9
-    race_q: float = 0.0  # cross when P(far side clears within the race horizon) >= race_q (0 = off)
+    race_q: float = 0.0  # threshold on P(far side clears within the race horizon) (0 = off)
+    behind_imb: float = (
+        -1.0
+    )  # rest one tick behind when our side's touch share <= behind_imb (-1 = off)
+    race_mode: str = (
+        "replace"  # "replace" the imbalance trigger, "and" (filter it) or "or" (add to it)
+    )
 
 
 @dataclass(slots=True)
@@ -79,6 +85,7 @@ class VOrder:
     t_done: int = 0
     started: bool = False
     disp: int = 0  # displayed size still resting when slicing (0 = whole remainder shown)
+    behind_ref: int = 0  # our side's best price when we chose to rest one tick behind it (0 = not)
     taken: dict[tuple[bool, int], tuple[int, int]] = field(
         default_factory=dict
     )  # own ledger: (is_bid, px) -> (id(level), qty)
@@ -204,10 +211,20 @@ class Sim:
             self.owners.setdefault(oid, []).append(o)
 
     def _join(self, o: VOrder) -> None:
-        px = self.book.best_bid if o.is_buy else self.book.best_ask
+        bk = self.book
+        px = bk.best_bid if o.is_buy else bk.best_ask
         if px == 0:
             self._cancel_rest(o)
             return
+        o.behind_ref = 0
+        if o.policy.behind_imb >= 0 and bk.best_bid and bk.best_ask:
+            own_q = bk.level_qty(o.is_buy, px)
+            far_q = bk.level_qty(not o.is_buy, bk.best_ask if o.is_buy else bk.best_bid)
+            if own_q + far_q and own_q / (own_q + far_q) <= o.policy.behind_imb:
+                o.behind_ref = (
+                    px  # our side is thin: the price likely moves our way; wait one tick behind
+                )
+                px = px - self.tick if o.is_buy else px + self.tick
         self._rest_at(o, px)
 
     # ----- feed handlers ----------------------------------------------------------------------
@@ -319,7 +336,8 @@ class Sim:
         elif o.rest_px == 0:
             o.pend_kind, o.pend_t = "join", ts + self.latency_ns
         elif o.rest_px != own_px and not p.keep_on_miss:
-            moved_away = (own_px > o.rest_px) if o.is_buy else (own_px < o.rest_px)
+            ref = o.behind_ref or o.rest_px
+            moved_away = (own_px > ref) if o.is_buy else (own_px < ref)
             if moved_away:
                 o.pend_kind, o.pend_t = "join", ts + self.latency_ns
 
@@ -332,7 +350,13 @@ class Sim:
         if p.hold_front >= 0 and o.rest_px == own_px and o.ahead_qty <= p.hold_front:
             return False  # near the front of the queue: keep the priority
         if p.race_q > 0:
-            return (self.race_now[0] if o.is_buy else self.race_now[1]) >= p.race_q
+            race = (self.race_now[0] if o.is_buy else self.race_now[1]) >= p.race_q
+            if p.race_mode == "replace":
+                return race
+            if p.race_mode == "and":
+                return race and imb >= p.theta
+            if race:
+                return True  # "or": fall through to the imbalance trigger below otherwise
         if p.flip_model is not None:
             mu, sd, coef, b = p.flip_model
             x = features(self.book, self.flow, o.is_buy, ts, self.last_move_ts, self.tick)
