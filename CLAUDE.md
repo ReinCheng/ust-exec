@@ -17,3 +17,9 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   Test days untouched. B0 parameters live only in `private/desk_algo.toml`.
 - 2026-12-12: paused by the owner after the B0 replay. Resume with the fine threshold map, the depletion-race
   predictor, pre-registration and one read of the test days.
+- 2026-12-12 evening (owner resumed): data pulled to 12-11 (MBO 32 weekdays). B0 cost curve 1k-50k DV01
+  (`research/b0_cost_curve_2026-12-12.csv`, figure): 0.008-0.024 bp at 1k, 0.012-0.034 at 10k, 0.026-0.092 at
+  50k, before fees. Brainstorm with Codex 6.3 Astra, ChatGPT DR, Gemini DR, Fable 5.2, Grok:
+  `research/BRAINSTORM_2026-12-12.md`. Consensus 25-35% realistic, 50% only for ZT/large orders. Next: no-code
+  runs (never-cross, theta grid by size, latency), simulator fixes (IOC loop, re-join timing, ZT pro-rata),
+  attribution, then ideas 1-3; Antigravity retry queued.
