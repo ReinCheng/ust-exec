@@ -377,7 +377,22 @@ LARGE_XA50 = [  # half crossing-add credit for everyone (B0 included)
     ),
     Policy("XA50_touch_th5", theta=TH + 0.05, stop_ticks=STOP, crossadd_credit=0.5),
 ]
+# Pre-registered test read (research/PREREG_FINAL_2026-12-12.md): B0, B1 = wide_never, and stress twins.
+TEST_MAIN = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("wide_never", **_W),
+    Policy("touch_never", **_N),
+    Policy("STRESS_noadv_B0", theta=TH, stop_ticks=STOP, cancel_advances=False),
+    Policy("STRESS_noadv_wide_never", **_W, cancel_advances=False),
+    Policy("STRESS_noxadd_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.0),
+    Policy("STRESS_noxadd_wide_never", **_W, crossadd_credit=0.0),
+    Policy("STRESS_h50_B0", theta=TH, stop_ticks=STOP, fill_haircut=0.5),
+    Policy("STRESS_h50_wide_never", **_W, fill_haircut=0.5),
+    Policy("XA50_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.5),
+    Policy("XA50_wide_never", **_W, crossadd_credit=0.5),
+]
 SETS = {
+    "test_main": TEST_MAIN,
     "large_xa50": LARGE_XA50,
     "large_hyb": LARGE_HYB,
     "race2": RACE2,
