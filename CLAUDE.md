@@ -50,3 +50,16 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   ZT pro-rata), brief `private/briefs/beat_b1_2026-12-13.md`, common scorecard `scripts/beat_b1.py` (four
   fill-rule worlds; references in `runs/base`; per-symbol cache `runs/cache/mbo`). Claims are re-run by
   Claude before any test-day read.
+- 2026-12-13 late: the five studies are in (`research/FOLLOW_2026-12-13.md`). Four FAIL with evidence
+  (cost anatomy, ZT rule, L3 signals, cross-market). Large orders found the **follow step** (after 200 ms
+  at a price better than every other order on its side, re-join the real touch; `follow_ms=200,
+  follow_alone=True`; sets `follow`, `adverse`). Fill worlds now: full, no advance, RK (central), R0, and
+  ADV (adverse-only stress, look-ahead in the fill model; `Policy.lone_adverse`). R0 = ADV for a rule that
+  stays. Pre-registered test read (`research/PREREG_FOLLOW_2026-12-13.md`, third look): H1 PASS (B0 + follow
+  not worse than B0 in any world), H2 PASS (B1 + follow beats B1 in full / no advance / RK); in ADV
+  B1 + follow is worse than B1 at 1k-10k and worse than B0 from 5k up, and it fails the scorecard's tail
+  criterion on dev. Real orders
+  (`scripts/lone_fate.py`): alone at the best price lasts 0.1 ms median, never 200 ms; larger remnants are
+  joined two times in three. Reading: <= 2.5k B1 (5k break-even in the lower bound on test days); >= 10k
+  add the follow step, B1 + follow best estimate, B0 + follow no-regret. Tables: `scripts/world_table.py`.
+  Do NOT call B1 + follow "confirmed": it turns on the adverse-only world and has no market impact.

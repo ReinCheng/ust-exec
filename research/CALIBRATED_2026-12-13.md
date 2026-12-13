@@ -144,3 +144,10 @@ What this settles and what it does not:
   price after the level had cleared. Whether they would have hit our bid had it still been there is
   a behavioural response that order-book history cannot show, least of all for an order that would
   dominate the top of book. The central estimate says B1 up to 25k and B0 at 50k.
+
+## 7. Later the same day: the follow step and real lone orders
+
+`research/FOLLOW_2026-12-13.md`: the lower bound (R0) equals an adverse-only fill world for a rule
+that stays; real orders alone at the best price are resolved within a millisecond; and a step that
+re-joins the real touch after 200 ms alone passed a pre-registered test on both B0 and B1. On the
+test days B1 beats B0 in every world only up to 2.5k (5k is break-even in the lower bound).
