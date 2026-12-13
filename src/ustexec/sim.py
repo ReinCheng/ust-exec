@@ -304,10 +304,12 @@ class Sim:
         px = bk.best_bid if o.is_buy else bk.best_ask
         o.pend_kind, o.pend_t = "join", ts + delay
         o.pend_px, o.pend_ref, o.pend_q = px, 0, bk.level_qty(o.is_buy, px) if px else 0
+        late = o.policy.behind_max_s > 0 and ts - o.t_arr >= int(o.policy.behind_max_s * 1e9)
         if (
             px
             and not o.switched
             and not o.behind_done
+            and not late
             and o.policy.behind_imb >= 0
             and bk.best_bid
             and bk.best_ask
@@ -519,8 +521,10 @@ class Sim:
         elif (
             p.behind_max_s > 0
             and o.behind_ref
-            and o.rest_px != own_px
-            and ts - o.join_t >= int(p.behind_max_s * 1e9)
+            and (
+                (o.rest_px < own_px) if o.is_buy else (o.rest_px > own_px)
+            )  # really behind the touch
+            and ts - o.t_arr >= int(p.behind_max_s * 1e9)  # one deadline for the whole order
         ):
             o.behind_done = True  # waited long enough one tick behind: step up to the touch
             self._schedule_join(o, ts, self.latency_ns)
