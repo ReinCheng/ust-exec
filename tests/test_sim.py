@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from ustexec.book import F_LAST
-from ustexec.sim import Policy, k_alloc, run
+from ustexec.sim import Policy, k_alloc, next_mid_dir, run
 
 T = 100  # tick in price units
 DT = np.dtype(
@@ -770,3 +770,37 @@ def test_follow_share_leaves_at_once_when_lone_fills_are_large_against_the_queue
     assert low.rem == 80 and low.rest_px == 900 and low.n_follow == 1  # 0.4 >= 0.3: left after 20
     # 0.4 < 0.5: stays for the second seller, then 70 / (70 + 30) = 0.7: the follow is on its way
     assert high.rem == 30 and high.n_follow == 1 and high.pend_kind == "join"
+
+
+def test_lone_adverse_fills_a_lone_quote_only_when_the_next_move_is_against_it() -> None:
+    # Buy 30 behind 10 lots at 1000; the 10 lots cancel, so the order is alone at 1000. A passive
+    # seller then posts 50 at 1000. World ADV: the seller trades with us only if the real mid's next
+    # change is down (the 900 bid goes) and not if it is up (the offer at 1000 is withdrawn).
+    def book(last: tuple[str, str, int, int, int, int, int]) -> np.ndarray:
+        ev = [
+            ("A", "B", 1, 1000, 10, F_LAST, 1),
+            ("A", "B", 5, 900, 30, F_LAST, 1),
+            ("A", "B", 7, 800, 30, F_LAST, 2),
+            ("A", "A", 3, 1100, 500, F_LAST, 3),  # arrival; the join reaches the book at 3.5 ms
+            ("N", "N", 0, 0, 0, F_LAST, 4),
+            ("C", "B", 1, 1000, 10, F_LAST, 5),
+            ("A", "A", 6, 1000, 50, F_LAST, 6),
+            last,
+        ]
+        rows = np.zeros(len(ev), dtype=DT)
+        for i, (a, s, o, p, q, f, ms) in enumerate(ev):
+            rows[i] = (a.encode(), s.encode(), o, p, q, f, 1_000_000 * ms)
+        return rows
+
+    kw = {"theta": 1.01, "stop_ticks": 1e9, "horizon_s": 1e9, "resid_sure": True}
+    pols = [Policy("adv", **kw, lone_adverse=True), Policy("full", **kw)]
+    down = book(("C", "B", 5, 900, 30, F_LAST, 7))
+    adv, full = run(
+        down, T, [(3_000_000, True, 30)], pols, latency_ns=500_000, next_dir=next_mid_dir(down)
+    )
+    assert adv.rem == 0 and adv.src == {"crossadd": 30} and full.rem == 0
+    up = book(("C", "A", 6, 1000, 50, F_LAST, 7))
+    adv, full = run(
+        up, T, [(3_000_000, True, 30)], pols, latency_ns=500_000, next_dir=next_mid_dir(up)
+    )
+    assert adv.rem == 30 and full.rem == 0

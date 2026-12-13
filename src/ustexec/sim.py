@@ -214,6 +214,11 @@ class Policy:
     # I = our REMAINING size / (remaining + nearest far size beyond our price): hiding size or
     # re-joining cannot change it.
     resid_sure: bool = False
+    # STRESS, look-ahead in the FILL MODEL only (the rule never sees it): a passive order posted at
+    # our lone price trades with us only when the real mid's next change is against us (down for a
+    # buy), i.e. nature fills a lone quote exactly when the fill is adverse. Residuals stay certain
+    # with resid_sure. A pessimistic world for every resting rule, whether it stays or moves.
+    lone_adverse: bool = False
     crossadd_credit: float = 1.0  # STRESS: share of a crossing add credited to a lone resting order
     tt_needs_front: bool = False  # STRESS: no trade-through credit while orders remain ahead of us
     behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
@@ -354,6 +359,7 @@ class Sim:
     dirty: bool = False  # an order changed (fill or arrival) since the last decision pass
     next_pend: int = 1 << 62  # earliest pending action time
     next_dir: int = 0  # look-ahead for the oracle bound: sign of the next mid change after now
+    ev_dir: int = 0  # look-ahead, lone_adverse only: the same sign after the event now being read
     tau_ns: int = 100_000_000  # decay time of the traded-volume rate per side
     dvol: dict[bool, float] = field(default_factory=lambda: {True: 0.0, False: 0.0})
     dvol_t: dict[bool, int] = field(default_factory=lambda: {True: 0, False: 0})
@@ -808,6 +814,8 @@ class Sim:
                         size  # demonstrated marketable volume: certain under fixed instructions
                     )
                 else:
+                    if p.lone_adverse and not (self.ev_dir < 0 if o.is_buy else self.ev_dir > 0):
+                        continue  # the price is not about to move against us: no seller takes us
                     kap = p.lone_kappa
                     if kap is not None and p.resid_sure:
                         ok = o.lone_draw.get(o.rest_px)
@@ -1387,6 +1395,8 @@ def run(
     nxt = 0
     last_tob: tuple[int, int, int, int] = (0, 0, 0, 0)
     ev = -1  # index of the current exchange event (F_LAST records)
+    if next_dir is not None and len(next_dir):
+        sim.ev_dir = int(next_dir[0])
     ev_aggr: set[int] = set()  # order ids that traded as aggressor in the current exchange event
     at_start = True
     grp: dict[int, int] = {}  # K matching: fills of the current match (one aggressor, one level)
@@ -1486,6 +1496,7 @@ def run(
         ev += 1
         if next_dir is not None:
             sim.next_dir = int(next_dir[ev])
+            sim.ev_dir = int(next_dir[ev + 1]) if ev + 1 < len(next_dir) else 0
         if race_prob is not None:
             sim.race_now = (float(race_prob[0][ev]), float(race_prob[1][ev]))
         bb, ba = book.best_bid, book.best_ask

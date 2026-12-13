@@ -531,6 +531,22 @@ def zt_final(root: str) -> list[Policy]:
 FOLLOW: dict[str, Any] = {**_W, "follow_ms": 200.0, "follow_alone": True}
 
 
+def adverse_policies(root: str) -> list[Policy]:
+    """ADV_ world (STRESS, look-ahead in the fill model): aggressor residuals certain; a passive
+    order at our lone price trades with us only when the next mid change is against us."""
+    adv: dict[str, Any] = {"resid_sure": True, "lone_adverse": True}
+    return [
+        Policy("ADV_B0", theta=TH, stop_ticks=STOP, **adv),
+        Policy("ADV_wide_never", **_W, **adv),
+        Policy("ADV_follow_t", **FOLLOW, **adv),
+        Policy("ADV_follow_50", **{**FOLLOW, "follow_ms": 50.0}, **adv),
+        Policy("ADV_follow_1000", **{**FOLLOW, "follow_ms": 1000.0}, **adv),
+        Policy(
+            "ADV_B0_follow", theta=TH, stop_ticks=STOP, follow_ms=200.0, follow_alone=True, **adv
+        ),
+    ]
+
+
 def follow_policies(root: str) -> list[Policy]:
     return [
         *worlds(root, "follow_t", **FOLLOW),
@@ -549,6 +565,7 @@ ROOT_SETS: dict[str, Callable[[str], list[Policy]]] = {
     "zt_screen2": zt_screen2,
     "zt_final": zt_final,
     "follow": follow_policies,
+    "adverse": adverse_policies,
 }
 
 SETS = {
