@@ -500,12 +500,29 @@ def zt_screen2(root: str) -> list[Policy]:
     ]
 
 
+def zt_final(root: str) -> list[Policy]:
+    """research/beat_b1/zt_prorata.md final rule: B1, but at arrival rest one tick behind when the
+    mid moved against us less than 1 s ago (step up after 30 s or when the touch moves away)."""
+    return [
+        *base_policies(root),
+        *worlds(
+            root,
+            "zt_rba1s",
+            **_W,
+            behind_max_s=30.0,
+            behind_move_ms=1000.0,
+            behind_move_adverse=True,
+        ),
+    ]
+
+
 # Policy sets that depend on the contract: name -> function of the root. Research agents add theirs here.
 ROOT_SETS: dict[str, Callable[[str], list[Policy]]] = {
     "calib": calib_policies,
     "base": base_policies,
     "zt_screen": zt_screen,
     "zt_screen2": zt_screen2,
+    "zt_final": zt_final,
 }
 
 SETS = {
