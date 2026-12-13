@@ -320,7 +320,20 @@ PLACEMENT2 = [
     Policy("touch_th5", theta=TH + 0.05, stop_ticks=STOP),
     Policy("wide_th5", theta=TH + 0.05, stop_ticks=STOP, improve_wide=True),
 ]
+# Final check (development days): the candidate against B0 with stress twins; latency runs separately.
+FINAL_CHECK = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("touch_never", **_N),
+    Policy("wide_never", **_N, improve_wide=True),
+    Policy("STRESS_noadv_B0", theta=TH, stop_ticks=STOP, cancel_advances=False),
+    Policy("STRESS_noadv_wide_never", **_N, improve_wide=True, cancel_advances=False),
+    Policy("STRESS_noxadd_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.0),
+    Policy("STRESS_noxadd_wide_never", **_N, improve_wide=True, crossadd_credit=0.0),
+    Policy("STRESS_h50_B0", theta=TH, stop_ticks=STOP, fill_haircut=0.5),
+    Policy("STRESS_h50_wide_never", **_N, improve_wide=True, fill_haircut=0.5),
+]
 SETS = {
+    "final_check": FINAL_CHECK,
     "placement2": PLACEMENT2,
     "placement": PLACEMENT,
     "final_dev": FINAL_DEV,

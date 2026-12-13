@@ -92,6 +92,7 @@ class Policy:
     cancel_advances: bool = True  # STRESS when False: cancels ahead of us do not move us up
     absorb: bool = False  # STRESS: hidden size must first absorb sell flow at the first slice price
     fill_haircut: float = 1.0  # STRESS: credit only this fraction of each eligible print to us
+    crossadd_credit: float = 1.0  # STRESS: share of a crossing add credited to a lone resting order
     tt_needs_front: bool = False  # STRESS: no trade-through credit while orders remain ahead of us
     behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
     race_mode: str = (
@@ -433,8 +434,9 @@ class Sim:
             if o.rest_px == 0 or o.is_buy == is_bid or o.rem <= 0:
                 continue
             if (px <= o.rest_px) if o.is_buy else (px >= o.rest_px):
-                cap = o.disp if o.disp > 0 else size
-                self._fill(o, o.rest_px, min(size, cap), passive=True, src="crossadd")
+                credit = int(size * o.policy.crossadd_credit)
+                cap = o.disp if o.disp > 0 else credit
+                self._fill(o, o.rest_px, min(credit, cap), passive=True, src="crossadd")
                 if o.disp == 0 and o.policy.slice_frac + o.policy.slice_lots > 0 and o.rem > 0:
                     o.need_slice = True
 
