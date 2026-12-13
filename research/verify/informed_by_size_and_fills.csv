@@ -1,0 +1,241 @@
+root,tag,q,k,cut
+ZN,base,0.5,1.0,41.97
+ZN,base,0.5,2.5,35.115
+ZN,base,0.5,5.0,28.157
+ZN,base,0.5,10.0,23.082
+ZN,base,0.5,25.0,16.553
+ZN,base,0.5,50.0,12.55
+ZN,base,0.55,1.0,23.478
+ZN,base,0.55,2.5,19.688
+ZN,base,0.55,5.0,15.618
+ZN,base,0.55,10.0,13.091
+ZN,base,0.55,25.0,9.65
+ZN,base,0.55,50.0,7.256
+ZN,base,0.6,1.0,15.045
+ZN,base,0.6,2.5,12.322
+ZN,base,0.6,5.0,9.441
+ZN,base,0.6,10.0,7.893
+ZN,base,0.6,25.0,5.609
+ZN,base,0.6,50.0,3.882
+ZN,base,0.7,1.0,7.092
+ZN,base,0.7,2.5,5.174
+ZN,base,0.7,5.0,3.325
+ZN,base,0.7,10.0,2.553
+ZN,base,0.7,25.0,1.08
+ZN,base,0.7,50.0,-0.173
+ZN,base,0.8,1.0,3.283
+ZN,base,0.8,2.5,1.679
+ZN,base,0.8,5.0,0.29
+ZN,base,0.8,10.0,-0.172
+ZN,base,0.8,25.0,-1.395
+ZN,base,0.8,50.0,-2.524
+ZN,no lone-quote fills,0.5,1.0,39.409
+ZN,no lone-quote fills,0.5,2.5,27.523
+ZN,no lone-quote fills,0.5,5.0,14.344
+ZN,no lone-quote fills,0.5,10.0,2.981
+ZN,no lone-quote fills,0.5,25.0,-8.479
+ZN,no lone-quote fills,0.5,50.0,-14.96
+ZN,no lone-quote fills,0.55,1.0,22.626
+ZN,no lone-quote fills,0.55,2.5,15.884
+ZN,no lone-quote fills,0.55,5.0,7.493
+ZN,no lone-quote fills,0.55,10.0,-0.412
+ZN,no lone-quote fills,0.55,25.0,-9.674
+ZN,no lone-quote fills,0.55,50.0,-15.674
+ZN,no lone-quote fills,0.6,1.0,14.674
+ZN,no lone-quote fills,0.6,2.5,9.897
+ZN,no lone-quote fills,0.6,5.0,3.722
+ZN,no lone-quote fills,0.6,10.0,-2.45
+ZN,no lone-quote fills,0.6,25.0,-10.507
+ZN,no lone-quote fills,0.6,50.0,-16.221
+ZN,no lone-quote fills,0.7,1.0,6.995
+ZN,no lone-quote fills,0.7,2.5,3.793
+ZN,no lone-quote fills,0.7,5.0,-0.313
+ZN,no lone-quote fills,0.7,10.0,-4.782
+ZN,no lone-quote fills,0.7,25.0,-11.593
+ZN,no lone-quote fills,0.7,50.0,-17.006
+ZN,no lone-quote fills,0.8,1.0,3.253
+ZN,no lone-quote fills,0.8,2.5,0.697
+ZN,no lone-quote fills,0.8,5.0,-2.438
+ZN,no lone-quote fills,0.8,10.0,-6.079
+ZN,no lone-quote fills,0.8,25.0,-12.27
+ZN,no lone-quote fills,0.8,50.0,-17.541
+ZF,base,0.5,1.0,24.846
+ZF,base,0.5,2.5,17.317
+ZF,base,0.5,5.0,13.204
+ZF,base,0.5,10.0,13.386
+ZF,base,0.5,25.0,11.821
+ZF,base,0.5,50.0,12.014
+ZF,base,0.55,1.0,15.258
+ZF,base,0.55,2.5,9.583
+ZF,base,0.55,5.0,6.948
+ZF,base,0.55,10.0,7.911
+ZF,base,0.55,25.0,7.547
+ZF,base,0.55,50.0,8.335
+ZF,base,0.6,1.0,9.09
+ZF,base,0.6,2.5,4.411
+ZF,base,0.6,5.0,2.577
+ZF,base,0.6,10.0,3.849
+ZF,base,0.6,25.0,4.146
+ZF,base,0.6,50.0,5.275
+ZF,base,0.7,1.0,1.621
+ZF,base,0.7,2.5,-2.072
+ZF,base,0.7,5.0,-3.129
+ZF,base,0.7,10.0,-1.775
+ZF,base,0.7,25.0,-0.923
+ZF,base,0.7,50.0,0.478
+ZF,base,0.8,1.0,-2.739
+ZF,base,0.8,2.5,-5.972
+ZF,base,0.8,5.0,-6.69
+ZF,base,0.8,10.0,-5.485
+ZF,base,0.8,25.0,-4.522
+ZF,base,0.8,50.0,-3.111
+ZF,no lone-quote fills,0.5,1.0,17.501
+ZF,no lone-quote fills,0.5,2.5,3.682
+ZF,no lone-quote fills,0.5,5.0,-5.277
+ZF,no lone-quote fills,0.5,10.0,-9.346
+ZF,no lone-quote fills,0.5,25.0,-15.829
+ZF,no lone-quote fills,0.5,50.0,-20.048
+ZF,no lone-quote fills,0.55,1.0,10.3
+ZF,no lone-quote fills,0.55,2.5,-0.837
+ZF,no lone-quote fills,0.55,5.0,-8.203
+ZF,no lone-quote fills,0.55,10.0,-11.621
+ZF,no lone-quote fills,0.55,25.0,-17.733
+ZF,no lone-quote fills,0.55,50.0,-21.66
+ZF,no lone-quote fills,0.6,1.0,5.426
+ZF,no lone-quote fills,0.6,2.5,-4.085
+ZF,no lone-quote fills,0.6,5.0,-10.42
+ZF,no lone-quote fills,0.6,10.0,-13.456
+ZF,no lone-quote fills,0.6,25.0,-19.361
+ZF,no lone-quote fills,0.6,50.0,-23.079
+ZF,no lone-quote fills,0.7,1.0,-0.752
+ZF,no lone-quote fills,0.7,2.5,-8.442
+ZF,no lone-quote fills,0.7,5.0,-13.559
+ZF,no lone-quote fills,0.7,10.0,-16.231
+ZF,no lone-quote fills,0.7,25.0,-22.0
+ZF,no lone-quote fills,0.7,50.0,-25.459
+ZF,no lone-quote fills,0.8,1.0,-4.504
+ZF,no lone-quote fills,0.8,2.5,-11.23
+ZF,no lone-quote fills,0.8,5.0,-15.674
+ZF,no lone-quote fills,0.8,10.0,-18.231
+ZF,no lone-quote fills,0.8,25.0,-24.048
+ZF,no lone-quote fills,0.8,50.0,-27.377
+ZB,base,0.5,1.0,37.121
+ZB,base,0.5,2.5,34.682
+ZB,base,0.5,5.0,30.336
+ZB,base,0.5,10.0,27.092
+ZB,base,0.5,25.0,23.14
+ZB,base,0.5,50.0,17.06
+ZB,base,0.55,1.0,22.21
+ZB,base,0.55,2.5,21.05
+ZB,base,0.55,5.0,18.774
+ZB,base,0.55,10.0,17.368
+ZB,base,0.55,25.0,15.959
+ZB,base,0.55,50.0,11.959
+ZB,base,0.6,1.0,14.637
+ZB,base,0.6,2.5,13.873
+ZB,base,0.6,5.0,12.439
+ZB,base,0.6,10.0,11.64
+ZB,base,0.6,25.0,11.241
+ZB,base,0.6,50.0,8.347
+ZB,base,0.7,1.0,6.983
+ZB,base,0.7,2.5,6.439
+ZB,base,0.7,5.0,5.685
+ZB,base,0.7,10.0,5.19
+ZB,base,0.7,25.0,5.42
+ZB,base,0.7,50.0,3.572
+ZB,base,0.8,1.0,3.126
+ZB,base,0.8,2.5,2.62
+ZB,base,0.8,5.0,2.138
+ZB,base,0.8,10.0,1.649
+ZB,base,0.8,25.0,1.968
+ZB,base,0.8,50.0,0.558
+ZB,no lone-quote fills,0.5,1.0,31.099
+ZB,no lone-quote fills,0.5,2.5,25.43
+ZB,no lone-quote fills,0.5,5.0,13.059
+ZB,no lone-quote fills,0.5,10.0,2.897
+ZB,no lone-quote fills,0.5,25.0,-9.074
+ZB,no lone-quote fills,0.5,50.0,-15.55
+ZB,no lone-quote fills,0.55,1.0,19.1
+ZB,no lone-quote fills,0.55,2.5,15.79
+ZB,no lone-quote fills,0.55,5.0,7.429
+ZB,no lone-quote fills,0.55,10.0,-0.181
+ZB,no lone-quote fills,0.55,25.0,-10.224
+ZB,no lone-quote fills,0.55,50.0,-16.197
+ZB,no lone-quote fills,0.6,1.0,12.651
+ZB,no lone-quote fills,0.6,2.5,10.294
+ZB,no lone-quote fills,0.6,5.0,3.984
+ZB,no lone-quote fills,0.6,10.0,-2.262
+ZB,no lone-quote fills,0.6,25.0,-11.108
+ZB,no lone-quote fills,0.6,50.0,-16.731
+ZB,no lone-quote fills,0.7,1.0,5.871
+ZB,no lone-quote fills,0.7,2.5,4.259
+ZB,no lone-quote fills,0.7,5.0,-0.016
+ZB,no lone-quote fills,0.7,10.0,-4.895
+ZB,no lone-quote fills,0.7,25.0,-12.381
+ZB,no lone-quote fills,0.7,50.0,-17.56
+ZB,no lone-quote fills,0.8,1.0,2.35
+ZB,no lone-quote fills,0.8,2.5,1.015
+ZB,no lone-quote fills,0.8,5.0,-2.267
+ZB,no lone-quote fills,0.8,10.0,-6.493
+ZB,no lone-quote fills,0.8,25.0,-13.252
+ZB,no lone-quote fills,0.8,50.0,-18.174
+UB,base,0.5,1.0,25.0
+UB,base,0.5,2.5,23.209
+UB,base,0.5,5.0,21.183
+UB,base,0.5,10.0,17.925
+UB,base,0.5,25.0,18.944
+UB,base,0.5,50.0,15.833
+UB,base,0.55,1.0,15.76
+UB,base,0.55,2.5,14.621
+UB,base,0.55,5.0,13.127
+UB,base,0.55,10.0,10.724
+UB,base,0.55,25.0,12.542
+UB,base,0.55,50.0,10.369
+UB,base,0.6,1.0,10.037
+UB,base,0.6,2.5,9.217
+UB,base,0.6,5.0,7.92
+UB,base,0.6,10.0,5.964
+UB,base,0.6,25.0,8.001
+UB,base,0.6,50.0,6.303
+UB,base,0.7,1.0,3.323
+UB,base,0.7,2.5,2.793
+UB,base,0.7,5.0,1.585
+UB,base,0.7,10.0,0.06
+UB,base,0.7,25.0,1.986
+UB,base,0.7,50.0,0.654
+UB,base,0.8,1.0,-0.488
+UB,base,0.8,2.5,-0.896
+UB,base,0.8,5.0,-2.126
+UB,base,0.8,10.0,-3.459
+UB,base,0.8,25.0,-1.817
+UB,base,0.8,50.0,-3.084
+UB,no lone-quote fills,0.5,1.0,19.917
+UB,no lone-quote fills,0.5,2.5,15.035
+UB,no lone-quote fills,0.5,5.0,7.238
+UB,no lone-quote fills,0.5,10.0,-0.408
+UB,no lone-quote fills,0.5,25.0,-7.692
+UB,no lone-quote fills,0.5,50.0,-16.111
+UB,no lone-quote fills,0.55,1.0,12.312
+UB,no lone-quote fills,0.55,2.5,8.857
+UB,no lone-quote fills,0.55,5.0,2.626
+UB,no lone-quote fills,0.55,10.0,-3.509
+UB,no lone-quote fills,0.55,25.0,-9.705
+UB,no lone-quote fills,0.55,50.0,-17.602
+UB,no lone-quote fills,0.6,1.0,7.42
+UB,no lone-quote fills,0.6,2.5,4.733
+UB,no lone-quote fills,0.6,5.0,-0.599
+UB,no lone-quote fills,0.6,10.0,-5.787
+UB,no lone-quote fills,0.6,25.0,-11.306
+UB,no lone-quote fills,0.6,50.0,-18.85
+UB,no lone-quote fills,0.7,1.0,1.495
+UB,no lone-quote fills,0.7,2.5,-0.426
+UB,no lone-quote fills,0.7,5.0,-4.814
+UB,no lone-quote fills,0.7,10.0,-8.912
+UB,no lone-quote fills,0.7,25.0,-13.695
+UB,no lone-quote fills,0.7,50.0,-20.82
+UB,no lone-quote fills,0.8,1.0,-1.963
+UB,no lone-quote fills,0.8,2.5,-3.524
+UB,no lone-quote fills,0.8,5.0,-7.446
+UB,no lone-quote fills,0.8,10.0,-10.954
+UB,no lone-quote fills,0.8,25.0,-15.39
+UB,no lone-quote fills,0.8,50.0,-22.306
