@@ -265,8 +265,26 @@ FINAL_DEV = [
     Policy("STRESS_absorb_slice10_never", **_N, slice_frac=0.10, absorb=True),
     Policy("STRESS_absorb_adapt_never", **_N, adaptive_display=True, absorb=True),
 ]
+FINAL_DEV2 = [  # supplementary small-order rules, same arrivals and seed as FINAL_DEV
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("behind20_never", **_N, behind_imb=0.2),
+    Policy("behind40_never_up30", **_N, behind_imb=0.4, behind_max_s=30.0),
+    Policy("behind20_th3", theta=TH + 0.03, stop_ticks=STOP, behind_imb=0.2),
+    Policy(
+        "behind40_th3_up30", theta=TH + 0.03, stop_ticks=STOP, behind_imb=0.4, behind_max_s=30.0
+    ),
+    Policy("STRESS_noadv_B0", theta=TH, stop_ticks=STOP, cancel_advances=False),
+    Policy(
+        "STRESS_noadv_behind40_never_up30",
+        **_N,
+        behind_imb=0.4,
+        behind_max_s=30.0,
+        cancel_advances=False,
+    ),
+]
 SETS = {
     "final_dev": FINAL_DEV,
+    "final_dev2": FINAL_DEV2,
     "small8": SMALL8,
     "small7": SMALL7,
     "small6": SMALL6,
