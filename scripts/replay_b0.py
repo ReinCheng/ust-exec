@@ -526,6 +526,22 @@ def large_screen3(root: str) -> list[Policy]:
     return out
 
 
+# The large-order rule (research/beat_b1/large_orders.md): B1, and when our order is alone at a
+# price better than the rest of its side, re-join the real touch after 200 ms, or at once when the
+# lots bought while alone reach 10% of (those lots + the touch queue below).
+FOLLOW: dict[str, Any] = {**_W, "follow_ms": 200.0, "follow_alone": True, "follow_share": 0.10}
+
+
+def large_final(root: str) -> list[Policy]:
+    """References (B1 in the six worlds, B0 in the two extra ones), the rule, and its timer-only form."""
+    return [
+        *worlds_x(root, "wide_never", **_W),
+        *worlds_x(root, "B0", theta=TH, stop_ticks=STOP)[4:],
+        *worlds_x(root, "follow", **FOLLOW),
+        *worlds_x(root, "follow_t", **{**FOLLOW, "follow_share": 0.0}),
+    ]
+
+
 # Policy sets that depend on the contract: name -> function of the root. Research agents add theirs here.
 ROOT_SETS: dict[str, Callable[[str], list[Policy]]] = {
     "calib": calib_policies,
@@ -533,6 +549,7 @@ ROOT_SETS: dict[str, Callable[[str], list[Policy]]] = {
     "large_screen": large_screen,
     "large_screen2": large_screen2,
     "large_screen3": large_screen3,
+    "large_final": large_final,
 }
 
 SETS = {
