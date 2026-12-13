@@ -69,6 +69,18 @@ class Policy:
     pull_k: float = 0.0  # pull (no cross) when own-side recent traded volume >= pull_k * shown
     pull_wait_ms: float = 100.0  # after a pull, re-join when the mid moves or after this long
     dead_s: float = 0.0  # if nothing filled after dead_s seconds, take the far touch + 1 tick once
+    improve_wide: bool = (
+        False  # when the spread is >= 2 ticks, rest one tick inside it (form the new touch)
+    )
+    away_hold_ms: float = 0.0  # after our side's best moves away, keep the old order this long
+    protect_ms: float = (
+        0.0  # ... but only when near the front (ahead <= 0.25 R) and the move is 1 tick
+    )
+    chase_moves: int = (
+        0  # after this many adverse moves without a passive fill, allow one rescue cross
+    )
+    chase_theta: float = 1.01  # rescue cross when own-side share >= chase_theta ...
+    chase_confirm_ms: float = 5.0  # ... held this long
     behind_ticks: int = 1  # how many ticks behind the touch to rest when resting behind
     behind_max_s: float = (
         0.0  # step up from one tick behind to the touch after this long (0 = never)
@@ -80,6 +92,7 @@ class Policy:
     cancel_advances: bool = True  # STRESS when False: cancels ahead of us do not move us up
     absorb: bool = False  # STRESS: hidden size must first absorb sell flow at the first slice price
     fill_haircut: float = 1.0  # STRESS: credit only this fraction of each eligible print to us
+    crossadd_credit: float = 1.0  # STRESS: share of a crossing add credited to a lone resting order
     tt_needs_front: bool = False  # STRESS: no trade-through credit while orders remain ahead of us
     behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
     race_mode: str = (
@@ -124,6 +137,11 @@ class VOrder:
     n_moves: int = 0  # adverse moves of our side's best price away from our order
     join_t: int = 0  # time our current child reached the book
     x0: list[float] = field(default_factory=list)  # arrival-state features (ustexec.features)
+    src: dict[str, int] = field(default_factory=dict)  # filled lots by source
+    moves_since_fill: int = 0
+    away_t: int = 0  # when our side's best first moved away from our resting price
+    chase_arm_t: int = 0
+    wake_t: int = 0  # ask the scheduler to wake this order up at this time
     need_slice: bool = False  # a slice finished during this event: plan the next at the event's end
     acc_pr: float = 0.0  # fractional pro-rata credit carried between prints
     acc_hc: float = 0.0  # fractional haircut credit carried between prints
@@ -212,7 +230,7 @@ class Sim:
             q = min(want - got, self._avail(o, far_bid, px, lvl))
             if q > 0:
                 self._take(o, far_bid, px, lvl, q)
-                self._fill(o, px, q, passive=False)
+                self._fill(o, px, q, passive=False, src="aggr")
                 got += q
             last = px
             if got >= want:
@@ -222,16 +240,22 @@ class Sim:
             # arrival mid when the far side is empty), the same for every policy.
             ref = last if last else round(o.mid0 * self.tick)
             step = BOOK_OUT_TICKS * self.tick
-            self._fill(o, ref + step if o.is_buy else ref - step, want - got, passive=False)
+            self._fill(
+                o, ref + step if o.is_buy else ref - step, want - got, passive=False, src="bookout"
+            )
             got = want
         return got
 
     # ----- resting ----------------------------------------------------------------------------
-    def _fill(self, o: VOrder, px: int, q: int, passive: bool) -> None:
+    def _fill(self, o: VOrder, px: int, q: int, passive: bool, src: str = "") -> None:
         q = min(q, o.rem)
         if q <= 0:
             return
         self.dirty = True
+        key = src or ("same" if passive else "aggr")
+        o.src[key] = o.src.get(key, 0) + q
+        if passive:
+            o.moves_since_fill = 0
         if (
             passive
             and o.policy.absorb
@@ -298,15 +322,17 @@ class Sim:
         for oid in o.ahead:
             self.owners.setdefault(oid, []).append(o)
 
-    def _schedule_join(self, o: VOrder, ts: int, delay: int) -> None:
-        """Decide a join now (price and slice size from the book at ``ts``); it reaches the book later."""
+    def _schedule_join(self, o: VOrder, ts: int, delay: int, at: int = 0) -> None:
+        """Decide a join now (price and slice size from the book at ``ts``); it reaches the book later.
+        ``at`` forces the price (for example one tick inside a wide spread)."""
         bk = self.book
-        px = bk.best_bid if o.is_buy else bk.best_ask
+        px = at or (bk.best_bid if o.is_buy else bk.best_ask)
         o.pend_kind, o.pend_t = "join", ts + delay
         o.pend_px, o.pend_ref, o.pend_q = px, 0, bk.level_qty(o.is_buy, px) if px else 0
         late = o.policy.behind_max_s > 0 and ts - o.t_arr >= int(o.policy.behind_max_s * 1e9)
         if (
             px
+            and not at
             and not o.switched
             and not o.behind_done
             and not late
@@ -380,24 +406,24 @@ class Sim:
                 else:
                     got = pr + (fifo if o.ahead_qty <= 0 else 0)
                 if got > 0:
-                    self._fill(o, o.rest_px, min(got, cap), passive=True)
+                    self._fill(o, o.rest_px, min(got, cap), passive=True, src="prorata")
             elif px == o.rest_px:
                 if oid in o.ahead:
                     cut = min(size, o.ahead[oid])
                     o.ahead[oid] -= cut
                     o.ahead_qty -= cut
                 elif o.ahead_qty <= 0:
-                    self._fill(o, o.rest_px, min(credit, cap), passive=True)
+                    self._fill(o, o.rest_px, min(credit, cap), passive=True, src="same")
                 elif not p.cancel_advances and not o.ahead:
                     # only phantom (cancelled) size is ahead: prints consume it first
                     use = min(size, o.ahead_qty)
                     o.ahead_qty -= use
                     if size - use > 0 and o.ahead_qty <= 0:
-                        self._fill(o, o.rest_px, min(credit - use, cap), passive=True)
+                        self._fill(o, o.rest_px, min(credit - use, cap), passive=True, src="same")
             elif ((px < o.rest_px) if o.is_buy else (px > o.rest_px)) and not (
                 p.tt_needs_front and o.ahead_qty > 0
             ):
-                self._fill(o, o.rest_px, min(credit, cap), passive=True)
+                self._fill(o, o.rest_px, min(credit, cap), passive=True, src="through")
             if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
                 o.need_slice = True  # decide the next slice once this exchange event is complete
 
@@ -408,8 +434,9 @@ class Sim:
             if o.rest_px == 0 or o.is_buy == is_bid or o.rem <= 0:
                 continue
             if (px <= o.rest_px) if o.is_buy else (px >= o.rest_px):
-                cap = o.disp if o.disp > 0 else size
-                self._fill(o, o.rest_px, min(size, cap), passive=True)
+                credit = int(size * o.policy.crossadd_credit)
+                cap = o.disp if o.disp > 0 else credit
+                self._fill(o, o.rest_px, min(credit, cap), passive=True, src="crossadd")
                 if o.disp == 0 and o.policy.slice_frac + o.policy.slice_lots > 0 and o.rem > 0:
                     o.need_slice = True
 
@@ -488,6 +515,8 @@ class Sim:
             (bb * aq + ba * bq) / (aq + bq) / self.tick if aq + bq else (bb + ba) / 2 / self.tick
         )
         adverse = (micro - o.micro0) if o.is_buy else (o.micro0 - micro)
+        if o.away_t and o.rest_px == own_px:
+            o.away_t = 0  # the price came back to our order
         if adverse >= p.stop_ticks:
             o.stopped = True
             o.pend_kind, o.pend_t = "sweep", ts + self.latency_ns
@@ -518,6 +547,19 @@ class Sim:
                 self._schedule_join(o, ts, self.latency_ns)
         elif self._cross_now(o, ts, imb, far_q, far_px, own_px):
             o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
+        elif (
+            p.improve_wide
+            and ba - bb >= 2 * self.tick
+            and (
+                (o.rest_px < bb + self.tick)
+                if o.is_buy
+                else (o.rest_px == 0 or o.rest_px > ba - self.tick)
+            )
+        ):
+            # the spread has opened: rest one tick inside it, first in the queue that forms there
+            self._schedule_join(
+                o, ts, self.latency_ns, at=bb + self.tick if o.is_buy else ba - self.tick
+            )
         elif (
             p.behind_max_s > 0
             and o.behind_ref
@@ -555,6 +597,18 @@ class Sim:
             ref = o.behind_ref or o.rest_px
             moved_away = (own_px > ref) if o.is_buy else (own_px < ref)
             if moved_away:
+                hold = p.away_hold_ms
+                one_tick = abs(own_px - ref) == self.tick
+                if p.protect_ms > 0 and one_tick and o.ahead_qty <= 0.25 * o.rem:
+                    hold = max(hold, p.protect_ms)
+                if hold > 0 and one_tick:
+                    if o.away_t == 0:
+                        o.away_t, o.wake_t = ts, ts + int(hold * 1e6)
+                        return  # keep the old order and its priority for a moment
+                    if ts - o.away_t < int(hold * 1e6):
+                        return
+                o.away_t = 0
+                o.moves_since_fill += 1
                 o.n_moves += 1
                 if p.switch_moves and o.n_moves >= p.switch_moves and not o.switched:
                     o.switched = True  # the market is running away: finish like B0
@@ -566,6 +620,16 @@ class Sim:
         p = o.policy
         if o.rest_px and ((o.rest_px >= far_px) if o.is_buy else (o.rest_px <= far_px)):
             return False  # already resting at (or through) the far price
+        if p.chase_moves and o.moves_since_fill >= p.chase_moves:
+            if imb >= p.chase_theta:
+                if o.chase_arm_t == 0:
+                    o.chase_arm_t = ts
+                    o.wake_t = ts + int(p.chase_confirm_ms * 1e6)
+                elif ts - o.chase_arm_t >= int(p.chase_confirm_ms * 1e6):
+                    o.chase_arm_t, o.moves_since_fill = 0, 0
+                    return True  # the chase is running away: one rescue cross
+            else:
+                o.chase_arm_t = 0
         if o.switched:
             return imb >= p.switch_theta
         if p.early_s > 0 and ts - o.t_arr < int(p.early_s * 1e9) and imb < p.early_theta:
@@ -621,6 +685,11 @@ class Sim:
                 if wake <= ts:
                     self.dirty = True  # a confirmation is due: make the next step decide
                 nxt = min(nxt, wake)
+            if o.wake_t:
+                if o.wake_t <= ts:
+                    self.dirty, o.wake_t = True, 0
+                else:
+                    nxt = min(nxt, o.wake_t)
         self.next_pend = nxt
 
     def step(self, ts: int, tob_changed: bool) -> None:
@@ -651,6 +720,8 @@ class Sim:
                     nxt = o.pend_t
                 if o.arm_t and o.policy.confirm_ms > 0:  # wake up when the confirmation is due
                     nxt = min(nxt, o.arm_t + int(o.policy.confirm_ms * 1e6))
+                if o.wake_t > ts:
+                    nxt = min(nxt, o.wake_t)
             else:
                 o.t_done = ts
                 self._cancel_rest(o)

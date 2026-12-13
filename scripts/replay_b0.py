@@ -299,7 +299,58 @@ PLACEMENT = [
     Policy("slice10_never", **_N, slice_frac=0.10),
     Policy("adapt_never", **_N, adaptive_display=True),
 ]
+# Placement round 2 (Codex placement review): forming the new touch, short holds, rescue crosses.
+PLACEMENT2 = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("touch_never", **_N),
+    Policy("wide_never", **_N, improve_wide=True),
+    Policy("hold20_never", **_N, away_hold_ms=20.0),
+    Policy("hold100_never", **_N, away_hold_ms=100.0),
+    Policy("protect100_never", **_N, protect_ms=100.0),
+    Policy("rescue2_never", **_N, chase_moves=2, chase_theta=min(TH + 0.05, 0.995)),
+    Policy("rescue1_never", **_N, chase_moves=1, chase_theta=min(TH + 0.05, 0.995)),
+    Policy(
+        "wide_hold20_rescue2",
+        **_N,
+        improve_wide=True,
+        away_hold_ms=20.0,
+        chase_moves=2,
+        chase_theta=min(TH + 0.05, 0.995),
+    ),
+    Policy("touch_th5", theta=TH + 0.05, stop_ticks=STOP),
+    Policy("wide_th5", theta=TH + 0.05, stop_ticks=STOP, improve_wide=True),
+]
+# Final check (development days): the candidate against B0 with stress twins; latency runs separately.
+FINAL_CHECK = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("touch_never", **_N),
+    Policy("wide_never", **_N, improve_wide=True),
+    Policy("STRESS_noadv_B0", theta=TH, stop_ticks=STOP, cancel_advances=False),
+    Policy("STRESS_noadv_wide_never", **_N, improve_wide=True, cancel_advances=False),
+    Policy("STRESS_noxadd_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.0),
+    Policy("STRESS_noxadd_wide_never", **_N, improve_wide=True, crossadd_credit=0.0),
+    Policy("STRESS_h50_B0", theta=TH, stop_ticks=STOP, fill_haircut=0.5),
+    Policy("STRESS_h50_wide_never", **_N, improve_wide=True, fill_haircut=0.5),
+]
+RACE2 = [  # wide_never plus a model-filtered cross (B0 trigger AND P(far clears within 10 ms) >= q)
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("wide_never", **_N, improve_wide=True),
+    *[
+        Policy(
+            f"wide_and{int(q * 100)}",
+            theta=TH,
+            stop_ticks=STOP,
+            improve_wide=True,
+            race_q=q,
+            race_mode="and",
+        )
+        for q in (0.2, 0.35, 0.5, 0.65)
+    ],
+]
 SETS = {
+    "race2": RACE2,
+    "final_check": FINAL_CHECK,
+    "placement2": PLACEMENT2,
     "placement": PLACEMENT,
     "final_dev": FINAL_DEV,
     "final_dev2": FINAL_DEV2,
@@ -423,12 +474,14 @@ def one_day(
     t0 = time.time()
     d = load_day(day, symbol)
     arr = arrivals(day, root, every, seed, sizes, jitter_s)
-    pool = {"wave2": lambda: wave2_policies(root), "race": lambda: RACE}.get(
-        policy_set, lambda: SETS[policy_set]
-    )()
+    pool = {
+        "wave2": lambda: wave2_policies(root),
+        "race": lambda: RACE,
+        "race2": lambda: RACE2,
+    }.get(policy_set, lambda: SETS[policy_set])()
     pols = [p for p in pool if names is None or p.name in names]
     nd = next_mid_dir(d.recs)
-    rp = race_probs(day, root, d.recs) if policy_set == "race" else None
+    rp = race_probs(day, root, d.recs) if policy_set in ("race", "race2") else None
     orders = run(
         d.recs,
         TICK[root],
@@ -463,6 +516,10 @@ def one_day(
                 "timed_out": o.timed_out,
                 "dur_s": (o.t_done - o.t_arr) / 1e9,
                 **{f"x0_{n}": v for n, v in zip(FEATURES, o.x0, strict=False)},
+                **{
+                    f"src_{k}": o.src.get(k, 0) / o.total
+                    for k in ("same", "through", "crossadd", "prorata", "aggr", "bookout")
+                },
             }
         )
     print(f"{day} {symbol}: {len(rows)} orders in {time.time() - t0:.0f}s", flush=True)

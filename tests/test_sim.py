@@ -311,3 +311,34 @@ def test_pull_takes_effect_after_latency() -> None:
     pol = Policy("pull", theta=1.01, stop_ticks=1e9, pull_k=0.1, horizon_s=1e9)
     o = run(out, T, [(2_000_000, True, 3)], [pol], 500_000)[0]
     assert o.passive_qty == 3
+
+
+def test_improve_wide_rests_inside_an_open_spread() -> None:
+    # Spread 1000/1200 (2 ticks): a buy rests at 1100; a seller then posts at 1100 and trades with us.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "A", 3, 1200, 50),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+        ("A", "A", 7, 1100, 5),
+    ]
+    pol = Policy("w", theta=1.01, stop_ticks=1e9, improve_wide=True, horizon_s=1e9)
+    o = run(recs(rows), T, [(2_000_000, True, 2)], [pol], 500_000)[0]
+    assert o.rem == 0 and o.cash == 2 * 11.0 and o.src.get("crossadd") == 2
+
+
+def test_hold_keeps_priority_through_a_brief_move() -> None:
+    # Resting at 1000 behind 0; a bid at 1100 appears and vanishes within the hold; a seller hits 1000.
+    rows = [
+        ("A", "B", 1, 1000, 5),
+        ("A", "A", 3, 1200, 50),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 5),
+        ("A", "B", 8, 1100, 3),
+        ("C", "B", 8, 1100, 3),
+        ("A", "B", 9, 1000, 20),
+        ("F", "B", 9, 1000, 4),
+    ]
+    hold = Policy("h", theta=1.01, stop_ticks=1e9, away_hold_ms=20.0, horizon_s=1e9)
+    o = run(recs(rows), T, [(2_000_000, True, 4)], [hold], 500_000)[0]
+    assert o.rem == 0 and o.cash == 4 * 10.0
