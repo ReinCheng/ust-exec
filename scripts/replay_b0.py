@@ -524,6 +524,23 @@ def zt_final(root: str) -> list[Policy]:
     ]
 
 
+# Large-order study (research/beat_b1/large_orders.md): B1, and when our order is alone at a price
+# better than every other order on its side, re-join the real touch after 200 ms. `follow` adds a
+# share trigger (withdrawn: it failed the tail test); the timer variants and B0 with the same step
+# are the study's screens.
+FOLLOW: dict[str, Any] = {**_W, "follow_ms": 200.0, "follow_alone": True}
+
+
+def follow_policies(root: str) -> list[Policy]:
+    return [
+        *worlds(root, "follow_t", **FOLLOW),
+        *worlds(root, "follow", **FOLLOW, follow_share=0.10),
+        *worlds(root, "follow_50", **{**FOLLOW, "follow_ms": 50.0}),
+        *worlds(root, "follow_1000", **{**FOLLOW, "follow_ms": 1000.0}),
+        *worlds(root, "B0_follow", theta=TH, stop_ticks=STOP, follow_ms=200.0, follow_alone=True),
+    ]
+
+
 # Policy sets that depend on the contract: name -> function of the root. Research agents add theirs here.
 ROOT_SETS: dict[str, Callable[[str], list[Policy]]] = {
     "calib": calib_policies,
@@ -531,6 +548,7 @@ ROOT_SETS: dict[str, Callable[[str], list[Policy]]] = {
     "zt_screen": zt_screen,
     "zt_screen2": zt_screen2,
     "zt_final": zt_final,
+    "follow": follow_policies,
 }
 
 SETS = {
@@ -762,6 +780,7 @@ def one_day(
                 "timed_out": o.timed_out,
                 "dur_s": (o.t_done - o.t_arr) / 1e9,
                 "n_back": o.n_back,
+                "n_follow": o.n_follow,
                 **{f"x0_{n}": v for n, v in zip(FEATURES, o.x0, strict=False)},
                 **{
                     f"src_{k}": o.src.get(k, 0) / o.total

@@ -223,6 +223,19 @@ class Policy:
     race_mode: str = (
         "replace"  # "replace" the imbalance trigger, "and" (filter it) or "or" (add to it)
     )
+    # Follow the market (large orders, 2026-12-13): our order is "stranded" when the market has
+    # re-formed below it (for a buy: the real best ask is at or below our resting price, so we are
+    # alone at a price every other bid has left). After follow_ms in that state, cancel and re-join
+    # the real touch at the back of its queue. -1 = off (the order stays, as B0 and B1 do).
+    follow_ms: float = -1.0
+    # ... and follow at once when the lots we bought while stranded (lone-quote fills of this rest)
+    # reach this share of (those lots + the real touch queue below us): the far side that has
+    # re-formed at our price is then large against the queue we would join (0 = off).
+    follow_share: float = 0.0
+    # ... follow_alone: start the wait as soon as we are alone at a price better than every other
+    # order on our side (what a desk can observe), also when we stepped inside a wide spread
+    # ourselves; after following, do not step back inside until the quoted prices change.
+    follow_alone: bool = False
     # Data-driven optimal policy (ustexec.mdp): a lookup from the discretized state to an action.
     table: tuple[int, ...] | None = None  # action per state index; mdp.DEFAULT (-1) = B1
     explore: float = 0.0  # DATA COLLECTION: chance of a random non-cross action at a new state
@@ -286,6 +299,10 @@ class VOrder:
     back_t: int = 0
     n_back: int = 0  # number of back-offs
     need_slice: bool = False  # a slice finished during this event: plan the next at the event's end
+    strand_t: int = 0  # follow_ms: when the market first re-formed below our resting price
+    n_follow: int = 0  # number of times the order followed the market down (follow_ms)
+    lone_fill: int = 0  # lots filled by crossing adds since the current rest became stranded
+    follow_ref: tuple[int, int] = (0, 0)  # follow_alone: quoted prices when we last followed
     acc_pr: float = 0.0  # fractional pro-rata credit carried between prints
     top: bool = False  # K matching: our order bettered the market and holds TOP status
     cf: dict[int, int] = field(default_factory=dict)  # K conserve: lots an order ahead keeps
@@ -540,6 +557,7 @@ class Sim:
             o.top = own == 0 or ((px > own) if o.is_buy else (px < own))
         o.rest_px = px
         o.join_t = self.now
+        o.lone_fill = 0
         o.ahead = dict(lvl.orders) if lvl is not None else {}
         o.ahead_qty = lvl.qty if lvl is not None else 0
         o.n_join += 1
@@ -816,6 +834,7 @@ class Sim:
                 q = min(credit, cap, o.rem)
                 if q > 0:
                     self._fill(o, o.rest_px, q, passive=True, src="resid" if resid else "crossadd")
+                    o.lone_fill += q
                     if p.resid_sure and oid:
                         self._take_order(o, is_bid, px, oid, q)
                 if o.disp == 0 and o.policy.slice_frac + o.policy.slice_lots > 0 and o.rem > 0:
@@ -906,6 +925,21 @@ class Sim:
         adverse = (micro - o.micro0) if o.is_buy else (o.micro0 - micro)
         if o.away_t and o.rest_px == own_px:
             o.away_t = 0  # the price came back to our order
+        if p.follow_alone:  # alone at a price better than the rest of our side
+            stranded = (
+                p.follow_ms >= 0
+                and o.rest_px != 0
+                and ((o.rest_px > bb) if o.is_buy else (o.rest_px < ba))
+            )
+        else:  # ... and the far side has re-formed at our price
+            stranded = (
+                p.follow_ms >= 0
+                and o.rest_px != 0
+                and ((o.rest_px >= ba) if o.is_buy else (o.rest_px <= bb))
+            )
+        if not stranded:
+            o.strand_t = 0
+            o.lone_fill = 0
         if adverse >= p.stop_ticks:
             o.stopped = True
             o.pend_kind, o.pend_t = "sweep", ts + self.latency_ns
@@ -936,6 +970,24 @@ class Sim:
                 o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
             elif o.rest_px != own_px:
                 self._schedule_join(o, ts, self.latency_ns)
+        elif stranded:
+            # The other orders at our price are gone and the far side now quotes there: we are alone
+            # one tick (or more) better than the market. Give it follow_ms, then join the real touch.
+            if o.strand_t == 0:
+                o.strand_t = ts
+            wait = int(p.follow_ms * 1e6)
+            heavy = (
+                p.follow_share > 0
+                and o.lone_fill > 0
+                and o.lone_fill >= p.follow_share * (o.lone_fill + own_q)
+            )
+            if heavy or ts - o.strand_t >= wait:
+                o.strand_t = 0
+                o.n_follow += 1
+                o.follow_ref = (bb, ba)
+                self._schedule_join(o, ts, self.latency_ns)
+            else:
+                o.wake_t = o.strand_t + wait
         elif self._backoff(o, ts, imb, own_px, bb, ba):
             pass
         elif self._cross_now(o, ts, imb, far_q, far_px, own_px):
@@ -948,6 +1000,7 @@ class Sim:
                 if o.is_buy
                 else (o.rest_px == 0 or o.rest_px > ba - self.tick)
             )
+            and not (p.follow_alone and o.follow_ref == (bb, ba))
         ):
             # the spread has opened: rest one tick inside it, first in the queue that forms there
             self._schedule_join(

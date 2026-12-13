@@ -626,3 +626,147 @@ def test_behind_after_an_adverse_move_only() -> None:
     )
     sell, buy = run(recs(rows), T, [(4_000_000, True, 4), (4_000_000, False, 4)], [pol], 500_000)
     assert buy.rest_px == 950 and sell.rest_px == 1100
+
+
+def test_follow_steps_down_after_the_market_reforms_below_a_stranded_order() -> None:
+    # Buy 20 joins behind 10 lots at 1000. Those cancel and an ask is posted at 1000: the market is
+    # now 900 / 1000 and we are alone at 1000 (no lone-quote credit here). A seller then hits 900.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "B", 5, 900, 30),
+        ("A", "A", 3, 1100, 50),  # 3 ms: arrival; the join reaches the book 0.5 ms later
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 10),  # 5 ms: the level clears around us
+        ("A", "A", 4, 1000, 40),  # 6 ms: the far side re-forms at our price -> stranded
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),  # 8 ms: follow_ms = 2 has passed -> re-join 900 (in book at 8.5 ms)
+        ("A", "B", 6, 900, 10),  # joins 900 behind us
+        ("F", "B", 5, 900, 30),
+        ("C", "B", 5, 900, 30),
+        ("F", "B", 6, 900, 10),
+        ("C", "B", 6, 900, 10),
+    ]
+    kw = {"theta": 1.01, "stop_ticks": 1e9, "crossadd_credit": 0.0}
+    stay, follow = run(
+        recs(rows),
+        T,
+        [(3_000_000, True, 20)],
+        [Policy("stay", **kw), Policy("follow", **kw, follow_ms=2.0)],
+        latency_ns=500_000,
+    )
+    # B1 stays at 1000 and is hit there by everything that trades at 900 (trade-through credit).
+    assert stay.rem == 0 and stay.cash == 20 * 10.0 and stay.n_follow == 0
+    # The follower is behind the 30 lots at 900: it buys only the 10 that trade after them, at 900.
+    assert follow.n_follow == 1 and follow.rem == 10 and follow.cash == 10 * 9.0
+
+
+def test_follow_does_nothing_while_lone_quote_fills_arrive_in_time() -> None:
+    # Same book with full lone-quote credit: the ask posted at 1000 fills us before the wait ends.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "B", 5, 900, 30),
+        ("A", "A", 3, 1100, 50),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 10),
+        ("A", "A", 4, 1000, 40),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+    ]
+    pol = Policy("follow", theta=1.01, stop_ticks=1e9, follow_ms=2.0)
+    o = run(recs(rows), T, [(3_000_000, True, 20)], [pol], latency_ns=500_000)[0]
+    assert o.rem == 0 and o.cash == 20 * 10.0 and o.n_follow == 0
+
+
+def test_follow_alone_gives_up_an_inside_quote_and_does_not_step_back_in() -> None:
+    # Spread 1000 / 1200: B1 rests inside at 1100, alone. Nobody joins or hits it. With follow_alone
+    # the order returns to 1000 after the wait and stays there while the quotes are unchanged.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "A", 3, 1200, 50),  # 2 ms: arrival -> improve to 1100 (in book at 2.5 ms)
+        *[("N", "N", 0, 0, 0)] * 8,
+    ]
+    kw = {"theta": 1.01, "stop_ticks": 1e9, "improve_wide": True, "horizon_s": 1e9}
+    stay, follow = run(
+        recs(rows),
+        T,
+        [(2_000_000, True, 5)],
+        [Policy("stay", **kw), Policy("follow", **kw, follow_ms=2.0, follow_alone=True)],
+        latency_ns=500_000,
+    )
+    assert stay.rest_px == 1100 and stay.n_follow == 0
+    assert follow.rest_px == 1000 and follow.n_follow == 1 and follow.ahead_qty == 10
+
+
+def test_aggressor_remainder_is_certain_and_other_adds_get_one_draw_per_price() -> None:
+    # Buy 30 behind 10 lots at 1000. A seller trades the 10 lots and posts 8 more at 1000 in the
+    # same exchange event (an aggressor remainder); 1 ms later a passive seller posts 50 at 1000.
+    rows = np.zeros(9, dtype=DT)
+    ev = [
+        ("A", "B", 1, 1000, 10, F_LAST, 1),
+        ("A", "B", 5, 900, 30, F_LAST, 2),
+        ("A", "A", 3, 1100, 500, F_LAST, 3),  # arrival; the join reaches the book at 3.5 ms
+        ("N", "N", 0, 0, 0, F_LAST, 4),
+        ("T", "A", 4, 1000, 10, 0, 5),  # one event: the aggressor (id 4) trades,
+        ("F", "B", 1, 1000, 10, 0, 5),  # the resting bid is filled and removed, the remainder posts
+        ("C", "B", 1, 1000, 10, 0, 5),
+        ("A", "A", 4, 1000, 8, F_LAST, 5),
+        ("A", "A", 6, 1000, 50, F_LAST, 6),  # a passive add: the calibrated draw decides
+    ]
+    for i, (a, s, o, p, q, f, ms) in enumerate(ev):
+        rows[i] = (a.encode(), s.encode(), o, p, q, f, 1_000_000 * ms)
+    never = (0.0,) * 20  # the level never breaks
+    kw = {"theta": 1.01, "stop_ticks": 1e9, "horizon_s": 1e9}
+    base, r0, rk = run(
+        rows,
+        T,
+        [(3_000_000, True, 30)],
+        [
+            Policy("k", **kw, lone_kappa=never),
+            Policy("r0", **kw, crossadd_credit=0.0, resid_sure=True),
+            Policy("rk", **kw, lone_kappa=never, resid_sure=True),
+        ],
+        latency_ns=500_000,
+    )
+    assert base.rem == 30  # the old rule draws on the remainder too
+    assert r0.rem == 22 and r0.src == {"resid": 8}  # the remainder only
+    assert rk.rem == 22 and rk.lone_draw == {1000: False}  # ... and one failed draw at 1000
+    always = (1.0,) * 20
+    rk1 = run(
+        rows,
+        T,
+        [(3_000_000, True, 30)],
+        [Policy("rk", **kw, lone_kappa=always, resid_sure=True)],
+        latency_ns=500_000,
+    )[0]
+    assert rk1.rem == 0 and rk1.src == {"resid": 8, "crossadd": 22}
+
+
+def test_follow_share_leaves_at_once_when_lone_fills_are_large_against_the_queue_below() -> None:
+    # Buy 100 behind 10 lots at 1000; 30 lots bid at 900. The level clears and sellers post at 1000:
+    # 20 lots (we buy 20: 20 / (20 + 30) = 0.4), then 50 more one event later.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "B", 5, 900, 30),
+        ("A", "A", 3, 1100, 500),  # 3 ms: arrival
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 10),
+        ("A", "A", 4, 1000, 20),  # 6 ms: we buy 20 at 1000
+        ("N", "N", 0, 0, 0),  # 7 ms (the follow decided at 6 ms reaches the book at 6.5 ms)
+        ("A", "A", 6, 1000, 50),  # 8 ms
+    ]
+    kw = {"theta": 1.01, "stop_ticks": 1e9, "horizon_s": 1e9, "follow_ms": 1000.0}
+    wait, low, high = run(
+        recs(rows),
+        T,
+        [(3_000_000, True, 100)],
+        [
+            Policy("wait", **kw),
+            Policy("low", **kw, follow_share=0.3),
+            Policy("high", **kw, follow_share=0.5),
+        ],
+        latency_ns=500_000,
+    )
+    assert wait.rem == 30 and wait.rest_px == 1000  # bought 20 + 50 at 1000
+    assert low.rem == 80 and low.rest_px == 900 and low.n_follow == 1  # 0.4 >= 0.3: left after 20
+    # 0.4 < 0.5: stays for the second seller, then 70 / (70 + 30) = 0.7: the follow is on its way
+    assert high.rem == 30 and high.n_follow == 1 and high.pend_kind == "join"
