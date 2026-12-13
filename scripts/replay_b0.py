@@ -478,10 +478,22 @@ def base_policies(root: str) -> list[Policy]:
     return worlds(root, "B0", theta=TH, stop_ticks=STOP) + worlds(root, "wide_never", **_W)
 
 
+def zt_screen(root: str) -> list[Policy]:
+    """research/beat_b1/zt_prorata.md: B0, B1 and ZT candidates in the four worlds (run with
+    --match split or --match k; the references are in the same file)."""
+    return [
+        *base_policies(root),
+        *worlds(root, "zt_bo10", **_W, backoff_imb=0.1),
+        *worlds(root, "zt_bo20h", **_W, backoff_imb=0.2, backoff_stay=True),
+        *worlds(root, "zt_rb1s", **_W, behind_move_ms=1000.0, behind_max_s=30.0),
+    ]
+
+
 # Policy sets that depend on the contract: name -> function of the root. Research agents add theirs here.
 ROOT_SETS: dict[str, Callable[[str], list[Policy]]] = {
     "calib": calib_policies,
     "base": base_policies,
+    "zt_screen": zt_screen,
 }
 
 SETS = {
@@ -625,7 +637,10 @@ def mdp_policies(root: str, day: str) -> list[Policy]:
     return out
 
 
-PRORATA = {"ZT": 0.6}  # CME: ZT outrights match 40% FIFO / 60% pro rata (verify per period)
+# CME: ZT outrights match with the K algorithm, 40% FIFO / 60% pro rata. The default replay uses the
+# split approximation below; --match k uses CME's documented K steps (TOP, FIFO, pro rata with a
+# 2-lot minimum, leveling, residual FIFO), checked against real ZT fills (scripts/zt_alloc_check.py).
+PRORATA = {"ZT": 0.6}
 
 
 def arrivals(
@@ -652,9 +667,9 @@ def arrivals(
 
 
 def one_day(
-    args: tuple[str, str, int, int, int, list[int] | None, list[str] | None, str, float, bool],
+    args: tuple[str, str, int, int, int, list[int] | None, list[str] | None, str, float, bool, str],
 ) -> pd.DataFrame:
-    day, symbol, every, seed, lat_us, sizes, names, policy_set, jitter_s, use_prorata = args
+    day, symbol, every, seed, lat_us, sizes, names, policy_set, jitter_s, use_prorata, match = args
     root = symbol.split(".")[0]
     t0 = time.time()
     d = load_day(day, symbol)
@@ -682,6 +697,9 @@ def one_day(
         race_prob=rp,
         prorata=PRORATA.get(root, 0.0) if use_prorata else 0.0,
         cross=cross,
+        kalgo=match in ("k", "kc") and root in PRORATA,
+        k_conserve=match == "kc",
+        pr_fix=match == "fix",
     )
     rows = []
     for o in orders:
@@ -732,6 +750,13 @@ def main() -> None:
     ap.add_argument("--set", default="b0", choices=sorted(SETS), help="policy set")
     ap.add_argument("--jitter-s", type=float, default=60.0, help="arrival jitter window (s)")
     ap.add_argument("--prorata", action="store_true", help="model ZT's partly pro-rata matching")
+    ap.add_argument(
+        "--match",
+        choices=["split", "fix", "k", "kc"],
+        default="split",
+        help="ZT matching: split approximation (default, the references), split with the "
+        "conservation fix, CME's K steps, or K with conservation for the orders ahead",
+    )
     a = ap.parse_args()
     root = a.symbol.split(".")[0]
     sizes = [max(1, round(k * 1000 / DV01_USD[root])) for k in a.dv01_k] if a.dv01_k else None
@@ -747,6 +772,7 @@ def main() -> None:
             a.set,
             a.jitter_s,
             a.prorata,
+            a.match,
         )
         for d in a.days
     ]

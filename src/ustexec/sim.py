@@ -23,10 +23,76 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from ustexec import mdp
-from ustexec.book import F_LAST, Book, Level
+from ustexec.book import F_LAST, UNDEF_PRICE, Book, Level
 from ustexec.features import Flow, features
 
 BOOK_OUT_TICKS = 4  # penalty when a market sweep runs out of displayed depth
+VIRTUAL = -1  # queue id of our own (virtual) order in a K allocation
+PHANTOM = -2  # queue id of cancelled size kept ahead of us (STRESS: cancels do not advance)
+
+
+def k_alloc(
+    queue: list[tuple[int, int]],
+    q: int,
+    *,
+    top: int = 0,
+    top_pct: float = 1.0,
+    fifo_pct: float = 0.4,
+    pr_min: int = 2,
+    leveling: bool = True,
+) -> dict[int, int]:
+    """CME Globex "K" (configurable) allocation of ``q`` lots to ``queue`` = [(id, size)] in time
+    priority: TOP (the order that bettered the market, if any, gets ``top_pct`` of ``q``), Split
+    (FIFO share rounded up), FIFO, Pro Rata on the remaining sizes (rounded down; below ``pr_min``
+    lots gets nothing), Leveling (one lot each to orders whose pro-rata share was zero, larger
+    orders first, then time), residual FIFO. ZT outrights: 40% FIFO, TOP 100%, leveling on
+    (scripts/zt_alloc_check.py reproduces 96% of real ZT matches exactly with these settings)."""
+    left = dict(queue)
+    out: dict[int, int] = {}
+
+    def give(oid: int, n: int) -> None:
+        if n > 0:
+            out[oid] = out.get(oid, 0) + n
+            left[oid] -= n
+
+    if top and top in left and top_pct > 0:
+        n = min(left[top], int(q * top_pct))
+        give(top, n)
+        q -= n
+    fifo_q = min(q, -(-round(q * fifo_pct * 1e6) // 1_000_000))  # rounded up
+    pr_q = q - fifo_q
+    for oid, _ in queue:
+        if fifo_q <= 0:
+            break
+        n = min(left[oid], fifo_q)
+        give(oid, n)
+        fifo_q -= n
+    rest = fifo_q + pr_q
+    if pr_q > 0:
+        basis = [(oid, left[oid]) for oid, _ in queue if left[oid] > 0]
+        tot = sum(sz for _, sz in basis)
+        zero: list[tuple[int, int, int]] = []
+        for i, (oid, sz) in enumerate(basis):
+            n = min(sz, pr_q * sz // tot) if tot else 0
+            if n < pr_min:
+                n = 0
+                zero.append((-sz, i, oid))
+            give(oid, n)
+            rest -= n
+        if leveling:
+            for _, _, oid in sorted(zero):
+                if rest <= 0:
+                    break
+                if left[oid] > 0:
+                    give(oid, 1)
+                    rest -= 1
+    for oid, _ in queue:
+        if rest <= 0:
+            break
+        n = min(left[oid], rest)
+        give(oid, n)
+        rest -= n
+    return out
 
 
 def _unit_hash(o: VOrder) -> float:
@@ -129,6 +195,8 @@ class Policy:
     crossadd_credit: float = 1.0  # STRESS: share of a crossing add credited to a lone resting order
     tt_needs_front: bool = False  # STRESS: no trade-through credit while orders remain ahead of us
     behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
+    # rest one tick behind at the first join when the mid moved less than behind_move_ms ago (0 = off)
+    behind_move_ms: float = 0.0
     race_mode: str = (
         "replace"  # "replace" the imbalance trigger, "and" (filter it) or "or" (add to it)
     )
@@ -194,6 +262,8 @@ class VOrder:
     n_back: int = 0  # number of back-offs
     need_slice: bool = False  # a slice finished during this event: plan the next at the event's end
     acc_pr: float = 0.0  # fractional pro-rata credit carried between prints
+    top: bool = False  # K matching: our order bettered the market and holds TOP status
+    cf: dict[int, int] = field(default_factory=dict)  # K conserve: lots an order ahead keeps
     acc_hc: float = 0.0  # fractional haircut credit carried between prints
     behind_done: bool = False  # stepped up from behind: do not go behind again
     abs_px: int = 0  # absorb stress: price of the first passive slice fill
@@ -221,6 +291,15 @@ class Sim:
     tick: int
     latency_ns: int
     prorata: float = 0.0  # share of each trade at a price allocated pro rata to size (ZT: 0.6)
+    # CME "K" matching (option, off by default): each match at our price is allocated by k_alloc
+    # with our order in its queue position; prorata is then unused.
+    kalgo: bool = False
+    k_fifo: float = 0.4
+    k_pr_min: int = 2
+    k_conserve: bool = False  # orders ahead lose only what they get with us in the queue
+    pr_fix: bool = False  # split model: FIFO part in fractions, only when entitled, capped
+    top_of: dict[tuple[bool, int], int] = field(default_factory=dict)  # level -> real TOP order
+    kpend: dict[int, int] = field(default_factory=dict)  # real fills not yet applied to the book
     book: Book = field(default_factory=Book)
     orders: list[VOrder] = field(default_factory=list)
     active: list[VOrder] = field(default_factory=list)
@@ -407,6 +486,8 @@ class Sim:
         o.ahead = {}
         o.ahead_qty = 0
         o.rest_px = 0
+        o.top = False
+        o.cf = {}
 
     def _display(self, o: VOrder, touch_q: int) -> int:
         """Shown size for a new child (0 = show the whole remainder)."""
@@ -429,6 +510,9 @@ class Sim:
         """Rest at ``px`` on our own side, behind every real order already at that price."""
         self._cancel_rest(o)
         lvl = (self.book.bids if o.is_buy else self.book.asks).get(px)
+        if self.kalgo:  # TOP status: our order betters the market (the real book has nothing there)
+            own = self.book.best_bid if o.is_buy else self.book.best_ask
+            o.top = own == 0 or ((px > own) if o.is_buy else (px < own))
         o.rest_px = px
         o.join_t = self.now
         o.ahead = dict(lvl.orders) if lvl is not None else {}
@@ -446,18 +530,27 @@ class Sim:
         o.pend_kind, o.pend_t = "join", ts + delay
         o.pend_px, o.pend_ref, o.pend_q = px, 0, bk.level_qty(o.is_buy, px) if px else 0
         late = o.policy.behind_max_s > 0 and ts - o.t_arr >= int(o.policy.behind_max_s * 1e9)
+        p = o.policy
         if (
             px
             and not at
             and not o.switched
             and not o.behind_done
             and not late
-            and o.policy.behind_imb >= 0
+            and (p.behind_imb >= 0 or p.behind_move_ms > 0)
             and bk.best_bid
             and bk.best_ask
         ):
             far_q = bk.level_qty(not o.is_buy, bk.best_ask if o.is_buy else bk.best_bid)
-            if o.pend_q + far_q and o.pend_q / (o.pend_q + far_q) <= o.policy.behind_imb:
+            thin = p.behind_imb >= 0 and (
+                o.pend_q + far_q > 0 and o.pend_q / (o.pend_q + far_q) <= p.behind_imb
+            )
+            recent = (
+                p.behind_move_ms > 0
+                and o.n_join == 0
+                and ts - self.last_move_ts < int(p.behind_move_ms * 1e6)
+            )
+            if thin or recent:
                 o.pend_ref = (
                     px  # our side is thin: price likely moves our way; wait one tick behind
                 )
@@ -494,6 +587,8 @@ class Sim:
         for o in self.active:
             if o.rest_px == 0 or o.is_buy != is_bid or o.rem <= 0:
                 continue
+            if self.kalgo and px == o.rest_px:
+                continue  # allocated per match in on_match
             p = o.policy
             if p.fill_haircut >= 1.0:
                 credit = size
@@ -511,6 +606,21 @@ class Sim:
                 o.acc_pr += (
                     self.prorata * credit * shown / (lvl_q + shown) if lvl_q + shown else 0.0
                 )
+                if self.pr_fix:  # FIFO part in fractions, only when entitled; capped at the print
+                    if oid not in o.ahead and o.ahead_qty <= 0:
+                        o.acc_pr += (1.0 - self.prorata) * credit
+                    else:
+                        cut = min(size, o.ahead.get(oid, 0))
+                        if oid in o.ahead:
+                            o.ahead[oid] -= cut
+                            o.ahead_qty -= cut
+                    got = min(int(o.acc_pr), credit)
+                    o.acc_pr -= got
+                    if got > 0:
+                        self._fill(o, o.rest_px, min(got, cap), passive=True, src="prorata")
+                    if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
+                        o.need_slice = True
+                    continue
                 pr = int(o.acc_pr)
                 o.acc_pr -= pr
                 fifo = credit - int(self.prorata * credit)
@@ -543,6 +653,66 @@ class Sim:
             if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
                 o.need_slice = True  # decide the next slice once this exchange event is complete
 
+    def on_match(self, is_bid: bool, px: int, fills: dict[int, int]) -> None:
+        """K matching: one aggressor matched ``fills`` (real order id -> lots) at ``px`` on side
+        ``is_bid``. Allocate the same quantity by k_alloc with our order in its queue position and
+        credit our share (no impact: the real orders keep their real fills)."""
+        lvl = (self.book.bids if is_bid else self.book.asks).get(px)
+        q = sum(fills.values())
+        if lvl is None or q <= 0:
+            return
+        queue0 = [(oid, sz - self.kpend.get(oid, 0)) for oid, sz in lvl.orders.items()]
+        for o in self.active:
+            if o.rest_px != px or o.is_buy != is_bid or o.rem <= 0:
+                continue
+            p = o.policy
+            if self.k_conserve:  # orders ahead at their counterfactual size; gone ones first
+                ghosts = [(x, v) for x, v in o.ahead.items() if v > 0 and x not in lvl.orders]
+                queue = ghosts + [
+                    (x, o.ahead[x] if o.ahead.get(x, 0) > 0 else sz) for x, sz in queue0
+                ]
+            else:
+                queue = queue0
+            queue = [(oid, sz) for oid, sz in queue if sz > 0]
+            pos = 0
+            for i, (oid, _) in enumerate(queue):
+                if o.ahead.get(oid, 0) > 0:
+                    pos = i + 1
+            shown = o.disp if o.disp > 0 else o.rem
+            mine = [*queue[:pos], (VIRTUAL, shown), *queue[pos:]]
+            phantom = o.ahead_qty - sum(v for v in o.ahead.values() if v > 0)
+            if not p.cancel_advances and phantom > 0:
+                mine.insert(0, (PHANTOM, phantom))
+            real_top = self.top_of.get((is_bid, px), 0)
+            top = VIRTUAL if o.top else (real_top if o.ahead.get(real_top, 0) > 0 else 0)
+            alloc = k_alloc(mine, q, top=top, fifo_pct=self.k_fifo, pr_min=self.k_pr_min)
+            if self.k_conserve:
+                for oid, have in list(o.ahead.items()):
+                    cut = min(alloc.get(oid, 0), have)
+                    o.ahead[oid] -= cut
+                    o.ahead_qty -= cut
+                    extra = fills.get(oid, 0) - cut
+                    if extra > 0:
+                        o.cf[oid] = o.cf.get(oid, 0) + extra
+            else:
+                for oid, f in fills.items():
+                    if oid in o.ahead:
+                        cut = min(f, o.ahead[oid])
+                        o.ahead[oid] -= cut
+                        o.ahead_qty -= cut
+            if PHANTOM in alloc:
+                o.ahead_qty -= alloc[PHANTOM]
+            got = alloc.get(VIRTUAL, 0)
+            if p.fill_haircut < 1.0:
+                o.acc_hc += got * p.fill_haircut
+                got = int(o.acc_hc)
+                o.acc_hc -= got
+            if got > 0:
+                sliced = o.disp > 0
+                self._fill(o, px, min(got, shown), passive=True, src="prorata")
+                if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
+                    o.need_slice = True
+
     def on_cross_add(self, is_bid: bool, px: int, size: int) -> None:
         """A real order was added (or moved) on side ``is_bid`` at a price that crosses our resting
         order. The real book had nothing in front of it there, so our order is what it trades with."""
@@ -570,14 +740,16 @@ class Sim:
                 if o.disp == 0 and o.policy.slice_frac + o.policy.slice_lots > 0 and o.rem > 0:
                     o.need_slice = True
 
-    def on_change(self, oid: int, new_size: int) -> None:
-        """After a Cancel or Modify: ``new_size`` is the size that keeps its priority (0 if none)."""
+    def on_change(self, oid: int, new_size: int, fill: bool = False) -> None:
+        """After a Cancel or Modify: ``new_size`` is the size that keeps its priority (0 if none).
+        ``fill`` = the reduction removes filled lots (K conserve keeps the lots we took from them)."""
         lst = self.owners.get(oid)
         if not lst:
             return
         for o in lst:
             have = o.ahead.get(oid, 0)
-            keep = min(have, new_size)
+            extra = o.cf.pop(oid, 0) if fill else 0
+            keep = min(have, new_size + extra)
             if o.policy.cancel_advances:
                 o.ahead_qty -= (
                     have - keep
@@ -1005,6 +1177,10 @@ class Sim:
                 self._start(o)
             if o.pend_kind and ts >= o.pend_t:
                 self._execute_pending(o, ts)
+            if o.top:  # a better price on our side ends our TOP status
+                own = self.book.best_bid if o.is_buy else self.book.best_ask
+                if own and ((own > o.rest_px) if o.is_buy else (own < o.rest_px)):
+                    o.top = False
             o.need_slice = (
                 False  # a finished slice is re-planned by _decide from the post-event book
             )
@@ -1039,6 +1215,9 @@ def run(
     prorata: float = 0.0,
     cross: tuple[np.ndarray, np.ndarray] | None = None,
     seed: int = 0,
+    kalgo: bool = False,
+    k_conserve: bool = False,
+    pr_fix: bool = False,
 ) -> list[VOrder]:
     """Replay one instrument-day. ``arrivals`` = (ts_recv ns, is_buy, contracts), sorted by time.
 
@@ -1047,8 +1226,19 @@ def run(
 
     ``next_dir`` (one value per exchange event) is look-ahead information used only by the
     diagnostic oracle policy; see ``next_mid_dir``.
+
+    ``kalgo`` = allocate matches at our price by CME's K algorithm (``k_alloc``; ZT outrights)
+    instead of the ``prorata`` split approximation.
     """
-    sim = Sim(tick=tick, latency_ns=latency_ns, prorata=prorata, rng=np.random.default_rng(seed))
+    sim = Sim(
+        tick=tick,
+        latency_ns=latency_ns,
+        prorata=prorata,
+        kalgo=kalgo,
+        k_conserve=k_conserve,
+        pr_fix=pr_fix,
+        rng=np.random.default_rng(seed),
+    )
     if cross is not None:
         sim.cross_ts, sim.cross_v = cross
     book = sim.book
@@ -1064,6 +1254,8 @@ def run(
     last_tob: tuple[int, int, int, int] = (0, 0, 0, 0)
     ev = -1  # index of the current exchange event (F_LAST records)
     at_start = True
+    grp: dict[int, int] = {}  # K matching: fills of the current match (one aggressor, one level)
+    grp_key = (False, 0)
     for k in range(len(recs)):
         if at_start and (sim.active or sim.shadow_q) and int(ts_a[k]) >= sim.next_pend:
             sim.exec_due(int(ts_a[k]))
@@ -1074,8 +1266,25 @@ def run(
             if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
                 sim.flow.on("trade", is_bid, int(sz_a[k]), int(ts_a[k]))
             sim.on_fill(int(oid_a[k]), is_bid, int(px_a[k]), int(sz_a[k]), int(ts_a[k]))
+            if kalgo:
+                grp_key = (is_bid, int(px_a[k]))
+                grp[int(oid_a[k])] = grp.get(int(oid_a[k]), 0) + int(sz_a[k])
+                nk = k + 1
+                if (
+                    fl[k] & F_LAST
+                    or nk == len(recs)
+                    or act[nk] != b"F"
+                    or (side[nk] == b"B", int(px_a[nk])) != grp_key
+                ):  # the match is complete: allocate it, then remember fills until the Cancels
+                    if sim.active:
+                        sim.on_match(grp_key[0], grp_key[1], grp)
+                    for o_, f_ in grp.items():
+                        sim.kpend[o_] = sim.kpend.get(o_, 0) + f_
+                    grp = {}
         elif a == b"A":
             is_bid = side[k] == b"B"
+            if kalgo:
+                _k_top_add(sim, int(oid_a[k]), is_bid, int(px_a[k]))
             book.add(int(oid_a[k]), is_bid, int(px_a[k]), int(sz_a[k]))
             if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
                 sim.flow.on("add", is_bid, int(sz_a[k]), int(ts_a[k]))
@@ -1086,9 +1295,22 @@ def run(
             cloc = book.where.get(oid)
             if cloc is not None and cloc[1] == (book.best_bid if cloc[0] else book.best_ask):
                 sim.flow.on("cancel", cloc[0], int(sz_a[k]), int(ts_a[k]))
+            was_fill = kalgo and sim.kpend.get(oid, 0) > 0
+            if kalgo:
+                left = sim.kpend.get(oid, 0) - int(sz_a[k])
+                if left > 0:
+                    sim.kpend[oid] = left
+                else:
+                    sim.kpend.pop(oid, None)
+                if (
+                    cloc is not None
+                    and book.order_size(oid) <= int(sz_a[k])
+                    and sim.top_of.get(cloc) == oid
+                ):
+                    del sim.top_of[cloc]
             book.remove(oid, int(sz_a[k]))
             if oid in sim.owners:
-                sim.on_change(oid, book.order_size(oid))
+                sim.on_change(oid, book.order_size(oid), fill=was_fill)
             if oid in sim.takers:
                 sim._took_change(oid, book.order_size(oid))
         elif a == b"M":
@@ -1096,10 +1318,17 @@ def run(
             loc = book.where.get(oid)
             old = book.order_size(oid)
             new_px, new_sz = int(px_a[k]), int(sz_a[k])
+            m_fill = kalgo and sim.kpend.get(oid, 0) > 0
+            if kalgo:
+                sim.kpend.pop(oid, None)
+                if loc is not None and loc[1] != new_px:
+                    if sim.top_of.get(loc) == oid:
+                        del sim.top_of[loc]
+                    _k_top_add(sim, oid, side[k] == b"B", new_px)
             book.modify(oid, side[k] == b"B", new_px, new_sz)
             if oid in sim.owners:
                 kept = loc is not None and loc[1] == new_px and new_sz <= old
-                sim.on_change(oid, new_sz if kept else 0)
+                sim.on_change(oid, new_sz if kept else 0, fill=m_fill and kept)
             if oid in sim.takers:
                 kept = loc is not None and loc[1] == new_px and new_sz <= old
                 sim._took_change(oid, new_sz if kept else 0)
@@ -1107,6 +1336,8 @@ def run(
                 sim.on_cross_add(side[k] == b"B", new_px, new_sz)
         elif a == b"R":
             book.clear()
+            sim.top_of.clear()
+            sim.kpend.clear()
         if not fl[k] & F_LAST:
             continue
         ts = int(ts_a[k])
@@ -1135,6 +1366,18 @@ def run(
         if sim.active:
             sim.step(ts, changed)
     return sim.orders
+
+
+def _k_top_add(sim: Sim, oid: int, is_bid: bool, px: int) -> None:
+    """Before a real order is added at ``px``: it gets TOP status if it betters the market; a better
+    price ends the TOP status of orders at the price it betters."""
+    if px == UNDEF_PRICE:
+        return
+    best = sim.book.best_bid if is_bid else sim.book.best_ask
+    if best == 0 or ((px > best) if is_bid else (px < best)):
+        for key in [x for x in sim.top_of if x[0] == is_bid]:
+            del sim.top_of[key]
+        sim.top_of[(is_bid, px)] = oid
 
 
 def next_mid_dir(recs: np.ndarray) -> np.ndarray:
