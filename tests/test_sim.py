@@ -385,3 +385,36 @@ def test_backoff_returns_to_the_touch_when_the_queue_recovers() -> None:
     ]
     o = run(recs(rows), T, [(3_000_000, True, 4)], [Policy("bk", **BK)], 500_000)[0]
     assert o.n_back == 1 and o.rest_px == 1000 and o.ahead_qty == 205 and o.rem == 4
+
+
+def test_taken_debit_is_released_when_the_consumed_orders_leave() -> None:
+    # A buy of 30 crosses a 10-lot ask and takes it. Another seller then adds 10 at the same price
+    # and the original seller cancels. The 10 new lots are fresh liquidity: a second cross takes them.
+    cross = Policy("x", theta=0.5, stop_ticks=1e9, horizon_s=1e9)
+    rows = [
+        ("A", "B", 1, 1000, 90),
+        ("A", "A", 3, 1100, 10),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+        ("A", "A", 4, 1100, 10),
+        ("C", "A", 3, 1100, 10),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+    ]
+    o = run(recs(rows), T, [(2_000_000, True, 30)], [cross], 500_000)[0]
+    assert o.total - o.rem == 20 and o.cash == 20 * 11.0
+
+
+def test_rejoin_after_a_cross_is_timed_from_the_cross_not_the_next_event() -> None:
+    # The cross is due at 2.5 ms and the re-join 0.5 ms later, at 3.0 ms. The next market event is
+    # at 6 ms: the re-joined order must already be in the queue then, ahead of the order added at 6 ms.
+    cross = Policy("x", theta=0.5, stop_ticks=1e9, horizon_s=1e9)
+    out = np.zeros(5, dtype=DT)
+    out[0] = (b"A", b"B", 1, 1000, 90, F_LAST, 1_000_000)
+    out[1] = (b"A", b"A", 3, 1100, 10, F_LAST, 2_000_000)
+    out[2] = (b"A", b"B", 5, 1000, 40, F_LAST, 6_000_000)  # joins behind us
+    out[3] = (b"N", b"N", 0, 0, 0, F_LAST, 7_000_000)
+    out[4] = (b"N", b"N", 0, 0, 0, F_LAST, 8_000_000)
+    o = run(out, T, [(2_000_000, True, 30)], [cross], 500_000)[0]
+    assert o.rest_px == 1000 and o.ahead_qty == 90  # order 5 (40 lots) is behind us, not ahead

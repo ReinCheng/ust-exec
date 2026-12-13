@@ -161,6 +161,9 @@ class VOrder:
     away_t: int = 0  # when our side's best first moved away from our resting price
     chase_arm_t: int = 0
     wake_t: int = 0  # ask the scheduler to wake this order up at this time
+    took: dict[int, tuple[int, tuple[bool, int]]] = field(
+        default_factory=dict
+    )  # real oid -> (lots taken, level)
     back_ref: int = 0  # back-off: the touch price we stepped back from (0 = not backed off)
     back_t: int = 0
     n_back: int = 0  # number of back-offs
@@ -199,6 +202,9 @@ class Sim:
     owners: dict[int, list[VOrder]] = field(
         default_factory=dict
     )  # real order id -> orders it is ahead of
+    takers: dict[int, list[VOrder]] = field(
+        default_factory=dict
+    )  # real oid -> orders that took from it
     dirty: bool = False  # an order changed (fill or arrival) since the last decision pass
     next_pend: int = 1 << 62  # earliest pending action time
     next_dir: int = 0  # look-ahead for the oracle bound: sign of the next mid change after now
@@ -219,6 +225,37 @@ class Sim:
     rng: np.random.Generator = field(default_factory=lambda: np.random.default_rng(0))
 
     # ----- liquidity taking -------------------------------------------------------------------
+    def _took_change(self, oid: int, new_size: int) -> None:
+        """A real order that virtual orders took from was reduced, cancelled or lost its place:
+        release the part of their debit that no longer exists, so fresh liquidity at the level is
+        not blocked by an old debit."""
+        lst = self.takers.get(oid)
+        if not lst:
+            return
+        for o in lst:
+            have, key = o.took.get(oid, (0, (False, 0)))
+            keep = min(have, new_size)
+            if keep < have:
+                t = o.taken.get(key)
+                if t is not None:
+                    o.taken[key] = (t[0], max(0, t[1] - (have - keep)))
+                if keep > 0:
+                    o.took[oid] = (keep, key)
+                else:
+                    o.took.pop(oid, None)
+        if new_size <= 0:
+            del self.takers[oid]
+
+    def _release_took(self, o: VOrder) -> None:
+        for oid in o.took:
+            lst = self.takers.get(oid)
+            if lst is not None:
+                if o in lst:
+                    lst.remove(o)
+                if not lst:
+                    del self.takers[oid]
+        o.took = {}
+
     def _avail(self, o: VOrder, is_bid: bool, px: int, lvl: Level) -> int:
         t = o.taken.get((is_bid, px))
         used = t[1] if t is not None and t[0] is lvl else 0
@@ -228,6 +265,21 @@ class Sim:
         t = o.taken.get((is_bid, px))
         used = t[1] if t is not None and t[0] is lvl else 0
         o.taken[(is_bid, px)] = (lvl, used + q)
+        # Debit the real orders we consumed, from the front of the queue (FIFO), so that the debit
+        # is released when those orders later trade or cancel.
+        need = q
+        for oid, size in lvl.orders.items():
+            had = o.took[oid][0] if oid in o.took else 0
+            free = size - had
+            if free <= 0:
+                continue
+            use = min(free, need)
+            if had == 0:
+                self.takers.setdefault(oid, []).append(o)
+            o.took[oid] = (had + use, (is_bid, px))
+            need -= use
+            if need <= 0:
+                break
 
     def _far_touch(self, o: VOrder) -> tuple[int, int]:
         """Best far price with liquidity this order has not already taken, and that quantity."""
@@ -512,6 +564,9 @@ class Sim:
     def _execute_pending(self, o: VOrder, ts: int) -> None:
         kind = o.pend_kind
         o.pend_kind = ""
+        due = min(
+            ts, o.pend_t
+        )  # the action reached the book at its due time, not at the next event
         if kind == "ioc":
             p = o.policy
             keep = (p.keep_on_miss or p.partial_keep) and o.rest_px != 0
@@ -527,7 +582,7 @@ class Sim:
                 elif p.table is not None or p.log_states:
                     o.cur_state = -1  # missed: the table decides afresh from the new state
                 elif not keep:
-                    self._schedule_join(o, ts, 0 if p.fast_rejoin else self.latency_ns)
+                    self._schedule_join(o, due, 0 if p.fast_rejoin else self.latency_ns)
         elif kind == "sweep":
             self._cancel_rest(o)
             self._sweep(o, None)
@@ -877,7 +932,9 @@ class Sim:
             self._run_shadows(ts)
         nxt = self.shadow_q[0][0] if self.shadow_q else 1 << 62
         for o in self.active:
-            if o.pend_kind and o.pend_t <= ts:
+            for _ in range(4):  # an action can chain another that is also due before this event
+                if not (o.pend_kind and o.pend_t <= ts):
+                    break
                 self._execute_pending(o, ts)
                 self.dirty = True
             if o.pend_kind and o.pend_t < nxt:
@@ -927,6 +984,7 @@ class Sim:
             else:
                 o.t_done = ts
                 self._cancel_rest(o)
+                self._release_took(o)
         self.active = still
         self.next_pend = nxt
 
@@ -992,6 +1050,8 @@ def run(
             book.remove(oid, int(sz_a[k]))
             if oid in sim.owners:
                 sim.on_change(oid, book.order_size(oid))
+            if oid in sim.takers:
+                sim._took_change(oid, book.order_size(oid))
         elif a == b"M":
             oid = int(oid_a[k])
             loc = book.where.get(oid)
@@ -1001,6 +1061,9 @@ def run(
             if oid in sim.owners:
                 kept = loc is not None and loc[1] == new_px and new_sz <= old
                 sim.on_change(oid, new_sz if kept else 0)
+            if oid in sim.takers:
+                kept = loc is not None and loc[1] == new_px and new_sz <= old
+                sim._took_change(oid, new_sz if kept else 0)
             if sim.active and loc is not None and loc[1] != new_px:
                 sim.on_cross_add(side[k] == b"B", new_px, new_sz)
         elif a == b"R":
