@@ -372,3 +372,12 @@ def improve(
         best = np.where(better, qa, best)
         pol = np.where(better, a, pol)
     return Solution(v=best, q=q, n=n2, se=se2, policy=pol, iters=1)
+
+
+def coarse_map(keep: tuple[str, ...] = ("spread", "imb", "status", "moves")) -> np.ndarray:
+    """State aggregation: each state's index with the digits not in ``keep`` set to 0."""
+    out = np.empty(N_STATES, dtype=np.int64)
+    for i in range(N_STATES):
+        dg = decode(i)
+        out[i] = encode({k: (v if k in keep else 0) for k, v in dg.items()})
+    return out

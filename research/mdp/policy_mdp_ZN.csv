@@ -1,0 +1,5 @@
+size,spread,imb,depth,status,vol,drift,cross,moves,action,q_action,q_b1,gain_ticks,n_action,n_b1,v_opt,v_b1_policy
+0,0,1,1,touch_back,0,1,1,0,wait,-0.1724,-0.1644,0.008,1438,182763,-0.1724,-0.056
+0,0,2,1,touch_back,0,1,1,0,wait,-0.0814,-0.0578,0.0236,1373,192173,-0.0814,0.0593
+1,0,1,1,touch_back,0,1,1,0,behind,-0.0837,-0.0784,0.0054,1520,183355,-0.0837,-0.0521
+1,0,5,0,inside,0,0,0,0,cross,0.4824,0.5027,0.0203,334,328,0.4824,0.5029

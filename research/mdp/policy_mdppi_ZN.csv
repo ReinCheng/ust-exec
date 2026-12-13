@@ -1,0 +1,4 @@
+size,spread,imb,depth,status,vol,drift,cross,moves,action,q_action,q_b1,gain_ticks,n_action,n_b1,v_opt,v_b1_policy
+0,0,5,0,inside,0,0,1,0,cross,0.4893,0.5,0.0107,468,468,0.4893,0.5028
+1,0,5,0,inside,0,0,1,0,cross,0.441,0.5011,0.0601,1673,1673,0.441,0.5044
+1,0,5,0,inside,1,0,0,0,cross,0.4301,0.5016,0.0714,600,600,0.4301,0.5042

@@ -7,7 +7,9 @@ The table applied to fold f is fitted on the other fold only. Two solvers:
 - ``mdppi``: one policy-iteration step from B1 with Monte Carlo returns: Q_B1(s, a) is the
   realized cost of taking a at s and then following B1 (B1 rows from the pure-B1 logging policy,
   other actions from the single exploration deviation of each exploring order, crosses from the
-  shadow crosses plus B1's value at the state after a miss).
+  shadow crosses plus B1's value at the state after a miss);
+- ``mdppic``: the same step on aggregated states (spread, imbalance, status, adverse moves), so
+  each decision pools more data.
 
 Writes runs/mdp/tables/<variant>_<root>_fold<f>.npy, folds.json, and a full-sample fit
 (all development days) used only to describe the policy (research/mdp/policy_<variant>_<root>.csv).
@@ -28,7 +30,7 @@ from ustexec.mbo import REPO
 LAMBDA = 1e-4  # ticks per lot per second waited: keeps the problem proper (orders must finish)
 MIN_N = 300
 T_MIN = 3.0
-VARIANTS = ("mdp", "mdppi")
+VARIANTS = ("mdp", "mdppi", "mdppic")
 
 
 def load(root: str) -> pd.DataFrame:
@@ -81,7 +83,22 @@ def returns(d: pd.DataFrame) -> mdp.Returns:
 def fit(var: str, d: pd.DataFrame) -> mdp.Solution:
     if var == "mdp":
         return mdp.solve(model(d), min_n=MIN_N, t_min=T_MIN)
-    return mdp.improve(returns(d), min_n=MIN_N, t_min=T_MIN)
+    if var == "mdppi":
+        return mdp.improve(returns(d), min_n=MIN_N, t_min=T_MIN)
+    # mdppic: the same step on aggregated states (spread, imbalance, our status, adverse moves),
+    # then every full state takes its aggregate's action
+    cmap = mdp.coarse_map()
+    r = returns(d)
+    r.s = cmap[r.s]
+    sol = mdp.improve(r, min_n=MIN_N, t_min=T_MIN)
+    return mdp.Solution(
+        v=sol.v[cmap],
+        q=sol.q[cmap],
+        n=sol.n[cmap],
+        se=sol.se[cmap],
+        policy=sol.policy[cmap],
+        iters=1,
+    )
 
 
 def heldout_gain(sol: mdp.Solution, held: mdp.Returns) -> tuple[float, float, int]:

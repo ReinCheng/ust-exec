@@ -1,0 +1,231 @@
+grouping,action,status_name,adv_ticks,t,n,imb,depth,cross,moves,drift
+action x status_name,behind,behind_back,0.029,0.5722,66.0,,,,,
+action x status_name,behind,behind_front,0.0901,13.0571,14.0,,,,,
+action x status_name,behind,inside,0.0062,0.7675,1141.0,,,,,
+action x status_name,behind,none,0.0216,1.9946,2287.0,,,,,
+action x status_name,behind,touch_back,0.0038,0.7411,12501.0,,,,,
+action x status_name,behind,touch_front,-0.0157,-1.2548,1689.0,,,,,
+action x status_name,behind,touch_mid,-0.0144,-1.4576,3575.0,,,,,
+action x status_name,cross,behind_back,-0.9012,-356.832,4648.0,,,,,
+action x status_name,cross,behind_front,-0.8818,-234.7611,2847.0,,,,,
+action x status_name,cross,inside,-0.2758,-74.1174,124689.0,,,,,
+action x status_name,cross,none,-0.4564,-1470.832,55912.0,,,,,
+action x status_name,cross,touch_back,-0.418,-242.0579,711359.0,,,,,
+action x status_name,cross,touch_front,-0.6054,-159.7793,328576.0,,,,,
+action x status_name,cross,touch_mid,-0.541,-155.0778,395440.0,,,,,
+action x status_name,touch,inside,-0.0051,-0.7346,388.0,,,,,
+action x status_name,touch,touch_back,0.0138,0.5892,166.0,,,,,
+action x status_name,touch,touch_front,0.0905,54.4091,3.0,,,,,
+action x status_name,touch,touch_mid,-0.0156,-0.1988,28.0,,,,,
+action x status_name,wait,behind_back,-0.0568,-1.3683,94.0,,,,,
+action x status_name,wait,behind_front,0.0903,28.8906,12.0,,,,,
+action x status_name,wait,inside,0.0168,2.1269,1179.0,,,,,
+action x status_name,wait,none,-0.0022,-0.1912,2357.0,,,,,
+action x status_name,wait,touch_back,-0.0042,-0.7737,12235.0,,,,,
+action x status_name,wait,touch_front,-0.0546,-3.8632,1740.0,,,,,
+action x status_name,wait,touch_mid,-0.0055,-0.5901,3591.0,,,,,
+action x imb x depth,behind,,-0.0066,-0.0485,15.0,0.0,0.0,,,
+action x imb x depth,behind,,-0.0116,-1.6861,4817.0,0.0,1.0,,,
+action x imb x depth,behind,,0.0191,0.2416,57.0,1.0,0.0,,,
+action x imb x depth,behind,,-0.0022,-0.2755,5614.0,1.0,1.0,,,
+action x imb x depth,behind,,0.0069,0.4254,1584.0,2.0,0.0,,,
+action x imb x depth,behind,,0.004,0.4291,4515.0,2.0,1.0,,,
+action x imb x depth,behind,,0.0144,1.1505,1998.0,3.0,0.0,,,
+action x imb x depth,behind,,-0.015,-0.5118,471.0,3.0,1.0,,,
+action x imb x depth,behind,,0.0249,1.7457,1125.0,4.0,0.0,,,
+action x imb x depth,behind,,0.016,1.56,1077.0,5.0,0.0,,,
+action x imb x depth,cross,,-0.5226,-7.8618,1581.0,0.0,0.0,,,
+action x imb x depth,cross,,-0.8398,-1736.5579,376400.0,0.0,1.0,,,
+action x imb x depth,cross,,-0.5182,-56.5094,5129.0,1.0,0.0,,,
+action x imb x depth,cross,,-0.6505,-961.1812,430165.0,1.0,1.0,,,
+action x imb x depth,cross,,-0.2091,-240.0456,116785.0,2.0,0.0,,,
+action x imb x depth,cross,,-0.3808,-367.5716,332882.0,2.0,1.0,,,
+action x imb x depth,cross,,-0.1024,-212.9376,149830.0,3.0,0.0,,,
+action x imb x depth,cross,,-0.1666,-125.1176,33281.0,3.0,1.0,,,
+action x imb x depth,cross,,-0.0264,-27.9672,90093.0,4.0,0.0,,,
+action x imb x depth,cross,,-0.0337,-20.7497,87325.0,5.0,0.0,,,
+action x imb x depth,touch,,0.2481,14.4003,2.0,1.0,0.0,,,
+action x imb x depth,touch,,0.0087,0.6311,313.0,1.0,1.0,,,
+action x imb x depth,touch,,-0.077,-0.413,3.0,2.0,0.0,,,
+action x imb x depth,touch,,-0.0107,-1.0032,267.0,2.0,1.0,,,
+action x imb x depth,wait,,0.0249,0.2624,19.0,0.0,0.0,,,
+action x imb x depth,wait,,-0.0155,-2.2072,4900.0,0.0,1.0,,,
+action x imb x depth,wait,,0.051,0.578,74.0,1.0,0.0,,,
+action x imb x depth,wait,,-0.0217,-2.5474,5556.0,1.0,1.0,,,
+action x imb x depth,wait,,0.0005,0.0319,1476.0,2.0,0.0,,,
+action x imb x depth,wait,,0.0151,1.6756,4541.0,2.0,1.0,,,
+action x imb x depth,wait,,-0.0077,-0.5398,2000.0,3.0,0.0,,,
+action x imb x depth,wait,,0.0187,0.6702,447.0,3.0,1.0,,,
+action x imb x depth,wait,,-0.0221,-1.6639,1130.0,4.0,0.0,,,
+action x imb x depth,wait,,-0.0008,-0.0657,1065.0,5.0,0.0,,,
+action x imb x cross,behind,,-0.0567,-1.5281,144.0,0.0,,0.0,,
+action x imb x cross,behind,,-0.0111,-1.5678,4571.0,0.0,,1.0,,
+action x imb x cross,behind,,0.0247,0.8097,117.0,0.0,,2.0,,
+action x imb x cross,behind,,0.0145,0.4468,276.0,1.0,,0.0,,
+action x imb x cross,behind,,-0.0016,-0.1959,5086.0,1.0,,1.0,,
+action x imb x cross,behind,,-0.0232,-0.7426,309.0,1.0,,2.0,,
+action x imb x cross,behind,,0.0615,1.7702,306.0,2.0,,0.0,,
+action x imb x cross,behind,,0.0039,0.4481,5517.0,2.0,,1.0,,
+action x imb x cross,behind,,-0.0408,-1.2698,276.0,2.0,,2.0,,
+action x imb x cross,behind,,0.0072,0.0955,34.0,3.0,,0.0,,
+action x imb x cross,behind,,0.0106,0.8447,2342.0,3.0,,1.0,,
+action x imb x cross,behind,,-0.0351,-0.9946,93.0,3.0,,2.0,,
+action x imb x cross,behind,,-0.0887,-2.9269,8.0,4.0,,0.0,,
+action x imb x cross,behind,,0.0269,1.8591,1085.0,4.0,,1.0,,
+action x imb x cross,behind,,-0.0159,-0.1761,32.0,4.0,,2.0,,
+action x imb x cross,behind,,0.0109,2.82,20.0,5.0,,0.0,,
+action x imb x cross,behind,,0.0162,1.5294,1036.0,5.0,,1.0,,
+action x imb x cross,behind,,0.012,0.1835,21.0,5.0,,2.0,,
+action x imb x cross,cross,,-0.8655,-367.401,13777.0,0.0,,0.0,,
+action x imb x cross,cross,,-0.8368,-1351.1804,351544.0,0.0,,1.0,,
+action x imb x cross,cross,,-0.8554,-531.1876,12660.0,0.0,,2.0,,
+action x imb x cross,cross,,-0.6855,-414.5691,30800.0,1.0,,0.0,,
+action x imb x cross,cross,,-0.6499,-993.1372,369429.0,1.0,,1.0,,
+action x imb x cross,cross,,-0.607,-294.2307,35065.0,1.0,,2.0,,
+action x imb x cross,cross,,-0.4089,-181.6812,30092.0,2.0,,0.0,,
+action x imb x cross,cross,,-0.3342,-345.8101,388069.0,2.0,,1.0,,
+action x imb x cross,cross,,-0.2911,-142.8551,31506.0,2.0,,2.0,,
+action x imb x cross,cross,,-0.1433,-39.6623,4082.0,3.0,,0.0,,
+action x imb x cross,cross,,-0.1152,-188.3628,170418.0,3.0,,1.0,,
+action x imb x cross,cross,,-0.0777,-41.1891,8611.0,3.0,,2.0,,
+action x imb x cross,cross,,-0.0426,-2.7193,1177.0,4.0,,0.0,,
+action x imb x cross,cross,,-0.0269,-28.8268,86553.0,4.0,,1.0,,
+action x imb x cross,cross,,-0.0008,-0.1084,2363.0,4.0,,2.0,,
+action x imb x cross,cross,,0.1207,14.6524,2226.0,5.0,,0.0,,
+action x imb x cross,cross,,-0.039,-25.23,82915.0,5.0,,1.0,,
+action x imb x cross,cross,,0.0106,0.6591,2184.0,5.0,,2.0,,
+action x imb x cross,touch,,0.0133,2.3356,3.0,1.0,,0.0,,
+action x imb x cross,touch,,0.0082,0.5722,302.0,1.0,,1.0,,
+action x imb x cross,touch,,0.0707,6.1665,10.0,1.0,,2.0,,
+action x imb x cross,touch,,0.0107,2.649,8.0,2.0,,0.0,,
+action x imb x cross,touch,,-0.0128,-1.1434,260.0,2.0,,1.0,,
+action x imb x cross,touch,,0.0742,346.1743,2.0,2.0,,2.0,,
+action x imb x cross,wait,,-0.0029,-0.0814,146.0,0.0,,0.0,,
+action x imb x cross,wait,,-0.0159,-2.2124,4656.0,0.0,,1.0,,
+action x imb x cross,wait,,-0.0086,-0.2413,117.0,0.0,,2.0,,
+action x imb x cross,wait,,-0.0045,-0.137,286.0,1.0,,0.0,,
+action x imb x cross,wait,,-0.0179,-2.048,5021.0,1.0,,1.0,,
+action x imb x cross,wait,,-0.0799,-2.3022,323.0,1.0,,2.0,,
+action x imb x cross,wait,,0.0922,2.5632,282.0,2.0,,0.0,,
+action x imb x cross,wait,,0.009,1.06,5450.0,2.0,,1.0,,
+action x imb x cross,wait,,-0.0201,-0.5742,285.0,2.0,,2.0,,
+action x imb x cross,wait,,-0.1339,-1.3534,38.0,3.0,,0.0,,
+action x imb x cross,wait,,-0.0018,-0.1315,2322.0,3.0,,1.0,,
+action x imb x cross,wait,,0.0249,0.5168,87.0,3.0,,2.0,,
+action x imb x cross,wait,,-0.0394,-0.967,11.0,4.0,,0.0,,
+action x imb x cross,wait,,-0.0203,-1.4866,1088.0,4.0,,1.0,,
+action x imb x cross,wait,,-0.077,-1.017,31.0,4.0,,2.0,,
+action x imb x cross,wait,,0.0786,0.7432,30.0,5.0,,0.0,,
+action x imb x cross,wait,,-0.0024,-0.1915,1014.0,5.0,,1.0,,
+action x imb x cross,wait,,-0.0388,-0.8295,21.0,5.0,,2.0,,
+action x imb x moves,behind,,-0.0169,-1.9363,3441.0,0.0,,,0.0,
+action x imb x moves,behind,,0.0,0.0033,1369.0,0.0,,,1.0,
+action x imb x moves,behind,,0.1074,18.3459,22.0,0.0,,,2.0,
+action x imb x moves,behind,,-0.0035,-0.4135,5263.0,1.0,,,0.0,
+action x imb x moves,behind,,0.0189,0.6718,404.0,1.0,,,1.0,
+action x imb x moves,behind,,-0.2103,-0.9743,4.0,1.0,,,2.0,
+action x imb x moves,behind,,0.0062,0.73,5961.0,2.0,,,0.0,
+action x imb x moves,behind,,-0.0592,-1.1811,135.0,2.0,,,1.0,
+action x imb x moves,behind,,0.0286,0.055,3.0,2.0,,,2.0,
+action x imb x moves,behind,,0.0098,0.8024,2436.0,3.0,,,0.0,
+action x imb x moves,behind,,-0.0627,-1.0766,32.0,3.0,,,1.0,
+action x imb x moves,behind,,-0.0805,,1.0,3.0,,,2.0,
+action x imb x moves,behind,,0.0244,1.6981,1113.0,4.0,,,0.0,
+action x imb x moves,behind,,0.0669,0.951,12.0,4.0,,,1.0,
+action x imb x moves,behind,,0.0158,1.5447,1070.0,5.0,,,0.0,
+action x imb x moves,behind,,0.0433,0.2201,7.0,5.0,,,1.0,
+action x imb x moves,cross,,-0.8179,-948.9949,205512.0,0.0,,,0.0,
+action x imb x moves,cross,,-0.8634,-1156.2156,157378.0,0.0,,,1.0,
+action x imb x moves,cross,,-0.8592,-330.8085,15091.0,0.0,,,2.0,
+action x imb x moves,cross,,-0.6324,-913.7671,348093.0,1.0,,,0.0,
+action x imb x moves,cross,,-0.7162,-652.8905,80370.0,1.0,,,1.0,
+action x imb x moves,cross,,-0.7037,-151.0462,6831.0,1.0,,,2.0,
+action x imb x moves,cross,,-0.3282,-341.5584,399460.0,2.0,,,0.0,
+action x imb x moves,cross,,-0.4037,-210.4038,46068.0,2.0,,,1.0,
+action x imb x moves,cross,,-0.3515,-43.5611,4139.0,2.0,,,2.0,
+action x imb x moves,cross,,-0.1133,-206.5225,165880.0,3.0,,,0.0,
+action x imb x moves,cross,,-0.1119,-66.3318,15481.0,3.0,,,1.0,
+action x imb x moves,cross,,-0.2016,-5.8181,1750.0,3.0,,,2.0,
+action x imb x moves,cross,,-0.0308,-35.9384,82685.0,4.0,,,0.0,
+action x imb x moves,cross,,0.0296,4.8969,6770.0,4.0,,,1.0,
+action x imb x moves,cross,,-0.0538,-3.6546,638.0,4.0,,,2.0,
+action x imb x moves,cross,,-0.0394,-24.9273,82038.0,5.0,,,0.0,
+action x imb x moves,cross,,0.0453,4.4696,4893.0,5.0,,,1.0,
+action x imb x moves,cross,,0.175,6.182,394.0,5.0,,,2.0,
+action x imb x moves,touch,,0.0096,0.6913,312.0,1.0,,,0.0,
+action x imb x moves,touch,,0.0761,2.8082,3.0,1.0,,,1.0,
+action x imb x moves,touch,,-0.0115,-1.063,270.0,2.0,,,0.0,
+action x imb x moves,wait,,-0.0081,-0.9496,3544.0,0.0,,,0.0,
+action x imb x moves,wait,,-0.0344,-2.9326,1354.0,0.0,,,1.0,
+action x imb x moves,wait,,-0.0108,-0.1476,21.0,0.0,,,2.0,
+action x imb x moves,wait,,-0.0174,-1.9759,5208.0,1.0,,,0.0,
+action x imb x moves,wait,,-0.0546,-1.7453,416.0,1.0,,,1.0,
+action x imb x moves,wait,,-0.5522,-3.5275,6.0,1.0,,,2.0,
+action x imb x moves,wait,,0.0135,1.6199,5887.0,2.0,,,0.0,
+action x imb x moves,wait,,-0.081,-1.3968,129.0,2.0,,,1.0,
+action x imb x moves,wait,,0.6408,,1.0,2.0,,,2.0,
+action x imb x moves,wait,,-0.0038,-0.2824,2407.0,3.0,,,0.0,
+action x imb x moves,wait,,0.0655,1.0669,39.0,3.0,,,1.0,
+action x imb x moves,wait,,-0.5566,,1.0,3.0,,,2.0,
+action x imb x moves,wait,,-0.0222,-1.6546,1119.0,4.0,,,0.0,
+action x imb x moves,wait,,-0.013,-2.138,11.0,4.0,,,1.0,
+action x imb x moves,wait,,-0.002,-0.1638,1055.0,5.0,,,0.0,
+action x imb x moves,wait,,0.1261,1.2912,10.0,5.0,,,1.0,
+action x imb x drift,behind,,0.0507,0.4367,19.0,0.0,,,,0.0
+action x imb x drift,behind,,-0.0178,-2.0297,3312.0,0.0,,,,1.0
+action x imb x drift,behind,,0.0013,0.1316,1501.0,0.0,,,,2.0
+action x imb x drift,behind,,-0.0182,-0.4883,97.0,1.0,,,,0.0
+action x imb x drift,behind,,0.0017,0.1983,4942.0,1.0,,,,1.0
+action x imb x drift,behind,,-0.0289,-1.2478,632.0,1.0,,,,2.0
+action x imb x drift,behind,,-0.0107,-0.4195,414.0,2.0,,,,0.0
+action x imb x drift,behind,,0.0064,0.7073,5505.0,2.0,,,,1.0
+action x imb x drift,behind,,-0.0088,-0.247,180.0,2.0,,,,2.0
+action x imb x drift,behind,,-0.0216,-0.6115,184.0,3.0,,,,0.0
+action x imb x drift,behind,,0.0126,0.989,2270.0,3.0,,,,1.0
+action x imb x drift,behind,,-0.1851,-1.7046,15.0,3.0,,,,2.0
+action x imb x drift,behind,,0.0337,1.0417,207.0,4.0,,,,0.0
+action x imb x drift,behind,,0.0229,1.4622,910.0,4.0,,,,1.0
+action x imb x drift,behind,,0.0246,0.2122,8.0,4.0,,,,2.0
+action x imb x drift,behind,,0.0273,2.0925,472.0,5.0,,,,0.0
+action x imb x drift,behind,,0.0035,0.2282,598.0,5.0,,,,1.0
+action x imb x drift,behind,,0.3211,1.8954,7.0,5.0,,,,2.0
+action x imb x drift,cross,,-0.7108,-32.3099,709.0,0.0,,,,0.0
+action x imb x drift,cross,,-0.8226,-1317.0862,230197.0,0.0,,,,1.0
+action x imb x drift,cross,,-0.864,-762.7114,147075.0,0.0,,,,2.0
+action x imb x drift,cross,,-0.5952,-73.3687,8767.0,1.0,,,,0.0
+action x imb x drift,cross,,-0.6259,-993.7791,348799.0,1.0,,,,1.0
+action x imb x drift,cross,,-0.7584,-493.5465,77728.0,1.0,,,,2.0
+action x imb x drift,cross,,-0.5086,-79.9929,28287.0,2.0,,,,0.0
+action x imb x drift,cross,,-0.3112,-401.8307,399300.0,2.0,,,,1.0
+action x imb x drift,cross,,-0.5668,-85.3459,22080.0,2.0,,,,2.0
+action x imb x drift,cross,,-0.0561,-21.4948,8406.0,3.0,,,,0.0
+action x imb x drift,cross,,-0.1174,-203.3328,171922.0,3.0,,,,1.0
+action x imb x drift,cross,,-0.0808,-8.5723,2783.0,3.0,,,,2.0
+action x imb x drift,cross,,0.0113,8.7459,13144.0,4.0,,,,0.0
+action x imb x drift,cross,,-0.034,-31.4475,76009.0,4.0,,,,1.0
+action x imb x drift,cross,,0.0573,4.4396,940.0,4.0,,,,2.0
+action x imb x drift,cross,,0.0119,8.8752,32199.0,5.0,,,,0.0
+action x imb x drift,cross,,-0.0625,-24.2943,54173.0,5.0,,,,1.0
+action x imb x drift,cross,,0.0665,3.2993,953.0,5.0,,,,2.0
+action x imb x drift,touch,,-0.03,-0.9111,65.0,1.0,,,,0.0
+action x imb x drift,touch,,0.0207,1.3772,250.0,1.0,,,,2.0
+action x imb x drift,touch,,-0.0171,-1.4623,193.0,2.0,,,,0.0
+action x imb x drift,touch,,0.0026,0.1106,77.0,2.0,,,,2.0
+action x imb x drift,wait,,-0.0782,-0.5898,19.0,0.0,,,,0.0
+action x imb x drift,wait,,-0.0147,-1.703,3424.0,0.0,,,,1.0
+action x imb x drift,wait,,-0.016,-1.4203,1476.0,0.0,,,,2.0
+action x imb x drift,wait,,-0.0089,-0.205,110.0,1.0,,,,0.0
+action x imb x drift,wait,,-0.0169,-1.8161,4841.0,1.0,,,,1.0
+action x imb x drift,wait,,-0.0504,-2.2858,679.0,1.0,,,,2.0
+action x imb x drift,wait,,0.0172,0.6852,418.0,2.0,,,,0.0
+action x imb x drift,wait,,0.0128,1.4424,5405.0,2.0,,,,1.0
+action x imb x drift,wait,,-0.0358,-0.954,194.0,2.0,,,,2.0
+action x imb x drift,wait,,0.0437,0.981,169.0,3.0,,,,0.0
+action x imb x drift,wait,,-0.0065,-0.4739,2254.0,3.0,,,,1.0
+action x imb x drift,wait,,0.0105,0.1369,24.0,3.0,,,,2.0
+action x imb x drift,wait,,0.0101,0.4499,225.0,4.0,,,,0.0
+action x imb x drift,wait,,-0.0304,-1.9597,898.0,4.0,,,,1.0
+action x imb x drift,wait,,0.0057,0.0438,7.0,4.0,,,,2.0
+action x imb x drift,wait,,0.0009,0.0678,461.0,5.0,,,,0.0
+action x imb x drift,wait,,-0.0025,-0.1266,599.0,5.0,,,,1.0
+action x imb x drift,wait,,0.0429,1.9768,5.0,5.0,,,,2.0
