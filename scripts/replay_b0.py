@@ -332,7 +332,23 @@ FINAL_CHECK = [
     Policy("STRESS_h50_B0", theta=TH, stop_ticks=STOP, fill_haircut=0.5),
     Policy("STRESS_h50_wide_never", **_N, improve_wide=True, fill_haircut=0.5),
 ]
+RACE2 = [  # wide_never plus a model-filtered cross (B0 trigger AND P(far clears within 10 ms) >= q)
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("wide_never", **_N, improve_wide=True),
+    *[
+        Policy(
+            f"wide_and{int(q * 100)}",
+            theta=TH,
+            stop_ticks=STOP,
+            improve_wide=True,
+            race_q=q,
+            race_mode="and",
+        )
+        for q in (0.2, 0.35, 0.5, 0.65)
+    ],
+]
 SETS = {
+    "race2": RACE2,
     "final_check": FINAL_CHECK,
     "placement2": PLACEMENT2,
     "placement": PLACEMENT,
@@ -458,12 +474,14 @@ def one_day(
     t0 = time.time()
     d = load_day(day, symbol)
     arr = arrivals(day, root, every, seed, sizes, jitter_s)
-    pool = {"wave2": lambda: wave2_policies(root), "race": lambda: RACE}.get(
-        policy_set, lambda: SETS[policy_set]
-    )()
+    pool = {
+        "wave2": lambda: wave2_policies(root),
+        "race": lambda: RACE,
+        "race2": lambda: RACE2,
+    }.get(policy_set, lambda: SETS[policy_set])()
     pols = [p for p in pool if names is None or p.name in names]
     nd = next_mid_dir(d.recs)
-    rp = race_probs(day, root, d.recs) if policy_set == "race" else None
+    rp = race_probs(day, root, d.recs) if policy_set in ("race", "race2") else None
     orders = run(
         d.recs,
         TICK[root],
