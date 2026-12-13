@@ -42,3 +42,11 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   (`research/LIVE_AB_PLAN_2026-12-13.md`; analysis `scripts/live_ab_analysis.py`, power
   `scripts/live_ab_power.py`). Recommended: split each parent into a B0 half and a B1 half; 4,000 pairs
   (FIFO) and 1,000 (ZT). The desk runs it; Claude never places orders. Test-day erratum: 19.2% [7.0, 28.3].
+- 2026-12-13 (owner): CANNOT share desk data or live results; the optimum must come from BACKTEST alone.
+  Lone-quote fills are now calibrated on real orders (`scripts/depletion_curve.py`, `Policy.lone_kappa`,
+  `research/CALIBRATED_2026-12-13.md`): B1 beats B0 by 30/25/20/14/5/-6% at 1/2.5/5/10/25/50k DV01 (FIFO, dev
+  days), so B1 holds to ~10k and nothing simple beats B0 at 50k. Owner then asked for more subagents, each
+  required to beat B1: five studies in worktrees (cross-market, large orders, L3 signals, cost anatomy,
+  ZT pro-rata), brief `private/briefs/beat_b1_2026-12-13.md`, common scorecard `scripts/beat_b1.py` (four
+  fill-rule worlds; references in `runs/base`; per-symbol cache `runs/cache/mbo`). Claims are re-run by
+  Claude before any test-day read.
