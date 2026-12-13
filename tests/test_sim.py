@@ -342,3 +342,46 @@ def test_hold_keeps_priority_through_a_brief_move() -> None:
     hold = Policy("h", theta=1.01, stop_ticks=1e9, away_hold_ms=20.0, horizon_s=1e9)
     o = run(recs(rows), T, [(2_000_000, True, 4)], [hold], 500_000)[0]
     assert o.rem == 0 and o.cash == 4 * 10.0
+
+
+BK = {"theta": 1.01, "stop_ticks": 1e9, "horizon_s": 1e9, "backoff_imb": 0.2, "backoff_up": 0.4}
+
+
+def test_backoff_steps_behind_when_own_side_thins_and_buys_lower() -> None:
+    # Bid 1000 shrinks from 50 to 5 against an ask of 50: our share falls to 0.15, so we step back to
+    # 900. The 1000 level then clears and sellers reach 900, where we fill one tick cheaper.
+    rows = [
+        ("A", "B", 1, 1000, 50),
+        ("A", "A", 3, 1100, 50),
+        ("A", "B", 2, 900, 20),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 45),
+        ("N", "N", 0, 0, 0),
+        ("F", "B", 1, 1000, 5),
+        ("C", "B", 1, 1000, 5),
+        ("F", "B", 2, 900, 20),
+        ("C", "B", 2, 900, 20),
+        ("A", "B", 9, 900, 30),
+        ("F", "B", 9, 900, 4),
+    ]
+    stay = Policy("bk", **BK, backoff_stay=True)
+    plain = Policy("never", theta=1.01, stop_ticks=1e9, horizon_s=1e9)
+    o_bk, o_plain = run(recs(rows), T, [(3_000_000, True, 4)], [stay, plain], 500_000)
+    assert o_bk.rem == 0 and o_bk.n_back == 1 and o_bk.cash == 4 * 9.0
+    assert o_plain.rem == 0 and o_plain.cash == 4 * 10.0
+
+
+def test_backoff_returns_to_the_touch_when_the_queue_recovers() -> None:
+    rows = [
+        ("A", "B", 1, 1000, 50),
+        ("A", "A", 3, 1100, 50),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 45),
+        ("N", "N", 0, 0, 0),
+        ("A", "B", 5, 1000, 200),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+    ]
+    o = run(recs(rows), T, [(3_000_000, True, 4)], [Policy("bk", **BK)], 500_000)[0]
+    assert o.n_back == 1 and o.rest_px == 1000 and o.ahead_qty == 205 and o.rem == 4

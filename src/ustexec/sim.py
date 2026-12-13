@@ -72,6 +72,14 @@ class Policy:
     pull_k: float = 0.0  # pull (no cross) when own-side recent traded volume >= pull_k * shown
     pull_wait_ms: float = 100.0  # after a pull, re-join when the mid moves or after this long
     dead_s: float = 0.0  # if nothing filled after dead_s seconds, take the far touch + 1 tick once
+    # Back-off (owner, 2026-12-12): while resting at the touch in a one-tick market, when our side's
+    # share of the touch falls to backoff_imb or below (the weighted mid has moved toward our price),
+    # move the order one tick behind. Return to the touch when the share recovers to backoff_up, after
+    # backoff_max_ms, or when the touch moves away beyond the price we left.
+    backoff_imb: float = -1.0  # -1 = off
+    backoff_up: float = 0.5
+    backoff_max_ms: float = 1000.0
+    backoff_stay: bool = False  # while backed off, do not re-quote inside a spread that opens
     improve_wide: bool = (
         False  # when the spread is >= 2 ticks, rest one tick inside it (form the new touch)
     )
@@ -153,6 +161,9 @@ class VOrder:
     away_t: int = 0  # when our side's best first moved away from our resting price
     chase_arm_t: int = 0
     wake_t: int = 0  # ask the scheduler to wake this order up at this time
+    back_ref: int = 0  # back-off: the touch price we stepped back from (0 = not backed off)
+    back_t: int = 0
+    n_back: int = 0  # number of back-offs
     need_slice: bool = False  # a slice finished during this event: plan the next at the event's end
     acc_pr: float = 0.0  # fractional pro-rata credit carried between prints
     acc_hc: float = 0.0  # fractional haircut credit carried between prints
@@ -578,6 +589,8 @@ class Sim:
                 o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
             elif o.rest_px != own_px:
                 self._schedule_join(o, ts, self.latency_ns)
+        elif self._backoff(o, ts, imb, own_px, bb, ba):
+            pass
         elif self._cross_now(o, ts, imb, far_q, far_px, own_px):
             o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
         elif (
@@ -769,6 +782,37 @@ class Sim:
                     break
             s2 = self.mdp_state(o, ts, status=mdp.NONE)
             o.shadow.append((idx, got, cash, (bk.best_bid + bk.best_ask) // self.tick, s2, ts))
+
+    def _backoff(self, o: VOrder, ts: int, imb: float, own_px: int, bb: int, ba: int) -> bool:
+        """The back-off rule. Returns True when it has decided what the order does now."""
+        p = o.policy
+        if p.backoff_imb < 0 or o.switched:
+            return False
+        step = self.tick if o.is_buy else -self.tick
+        at_touch = o.rest_px == own_px
+        thin = at_touch and ba - bb == self.tick and imb <= p.backoff_imb
+        if thin:  # enter (or step back again from the level the market has come down to)
+            o.back_ref, o.back_t = own_px, ts
+            o.n_back += 1
+            o.wake_t = ts + int(p.backoff_max_ms * 1e6)
+            self._schedule_join(o, ts, self.latency_ns, at=own_px - step)
+            o.pend_ref = own_px
+            return True
+        if o.back_ref == 0:
+            return False
+        left = o.back_ref
+        moved_away = (own_px > left) if o.is_buy else (own_px < left)
+        timed = ts - o.back_t >= int(p.backoff_max_ms * 1e6)
+        recovered = own_px == left and imb >= p.backoff_up
+        if moved_away or timed or recovered:
+            o.back_ref = 0
+            behind = o.rest_px != 0 and ((o.rest_px < own_px) if o.is_buy else (o.rest_px > own_px))
+            if behind:
+                o.behind_ref = 0
+                self._schedule_join(o, ts, self.latency_ns)  # back to the touch, at the back
+                return True
+            return False
+        return p.backoff_stay  # still backed off: optionally hold the lower price whatever opens
 
     def _cross_now(
         self, o: VOrder, ts: int, imb: float, far_q: int, far_px: int, own_px: int

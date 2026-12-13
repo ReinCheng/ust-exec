@@ -391,7 +391,37 @@ TEST_MAIN = [
     Policy("XA50_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.5),
     Policy("XA50_wide_never", **_W, crossadd_credit=0.5),
 ]
+
+
+# Back-off study (owner, 2026-12-12): step one tick behind when our side of the touch thins.
+def _bk(phi: float, **kw: object) -> dict[str, object]:
+    return {**_W, "backoff_imb": phi, "backoff_up": phi + 0.2, **kw}
+
+
+BACKOFF = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("wide_never", **_W),
+    Policy("bk10", **_bk(0.1)),  # B1 + back-off; the B1 inside rule stays active
+    Policy("bk20", **_bk(0.2)),
+    Policy("bk30", **_bk(0.3)),
+    Policy("bk10_stay", **_bk(0.1, backoff_stay=True)),  # hold the lower price for up to 1 s
+    Policy("bk20_stay", **_bk(0.2, backoff_stay=True)),
+    Policy("bk30_stay", **_bk(0.3, backoff_stay=True)),
+    Policy("bk20_stay_100ms", **_bk(0.2, backoff_stay=True, backoff_max_ms=100.0)),
+    Policy(
+        "B0_bk20_stay",
+        theta=TH,
+        stop_ticks=STOP,
+        backoff_imb=0.2,
+        backoff_up=0.4,
+        backoff_stay=True,
+    ),
+    Policy("STRESS_noxadd_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.0),
+    Policy("STRESS_noxadd_wide_never", **_W, crossadd_credit=0.0),
+    Policy("STRESS_noxadd_bk20_stay", **_bk(0.2, backoff_stay=True), crossadd_credit=0.0),
+]
 SETS = {
+    "backoff": BACKOFF,
     "test_main": TEST_MAIN,
     "large_xa50": LARGE_XA50,
     "large_hyb": LARGE_HYB,
@@ -610,6 +640,7 @@ def one_day(
                 "stopped": o.stopped,
                 "timed_out": o.timed_out,
                 "dur_s": (o.t_done - o.t_arr) / 1e9,
+                "n_back": o.n_back,
                 **{f"x0_{n}": v for n, v in zip(FEATURES, o.x0, strict=False)},
                 **{
                     f"src_{k}": o.src.get(k, 0) / o.total
