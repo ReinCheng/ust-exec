@@ -57,7 +57,10 @@ Rule 6 is the only difference from the replayed B1, which used a 30-minute cap t
 
 ## 4. Design
 
-### Design A (recommended): split each parent in two
+**Chosen: design A.** The owner confirmed on 2026-12-13 that the desk's system can split a parent
+and run two algos on it. Design B is kept below only as a fallback.
+
+### Design A (chosen): split each parent in two
 
 - **Split.** Each eligible parent order of 2 contracts or more is split into two children of equal
   size. If the size is odd, the extra contract goes to a randomly chosen child.
@@ -145,6 +148,13 @@ order for the FIFO contracts and 0.028-0.050 for ZT.
 **No early stop for a good result.** Looking early and stopping on a good number overstates the
 gain.
 
+**Every child counts in the arm it was assigned to.**
+- A B1 child that is finished by B0 after the 5-minute timeout, or by the stop, stays in the B1 arm
+  with its full cost.
+- No pair is dropped after the fact because of how it turned out.
+- A pair is left out only if an operational fault stopped one child from being sent. Such pairs are
+  counted and reported.
+
 ## 8. Checks on the simulator itself (secondary)
 
 The same records show whether the replay can be trusted for the next steps.
@@ -177,3 +187,36 @@ The same records show whether the replay can be trusted for the next steps.
   evidence.
 - **If it is not confirmed:** use the recorded `alone_qty` and fill times to recalibrate the replay
   before any further policy work.
+
+## 11. Checklist for the desk (design A)
+
+**Before the start**
+1. **Implement B1** as in section 3, as a second algo beside B0. Leave B0 untouched.
+2. **Add the splitter.** For each eligible parent (section 2) of 2 contracts or more:
+   - make two children of equal size; an odd contract goes to a random child;
+   - assign one child to B0 and one to B1;
+   - send both at once, with the first message chosen at random.
+3. **Add the event filter.** Parents arriving within 2 minutes of a scheduled release, FOMC
+   announcement or auction result bypass the splitter and go to B0.
+4. **Log the fields of section 6** for every child. A template with example rows is in
+   `research/live_ab_template.csv`. The two fields that are easy to miss:
+   - the top of book just before arrival, excluding the order itself;
+   - `alone_qty`.
+5. **Add the kill switch** that routes everything back to B0.
+
+**Dry run (2-3 days, about 50-100 pairs; these do not count toward the sample)**
+6. Run `python scripts/live_ab_analysis.py <file>.csv` on the dry-run records and check:
+   - the two arms have the same number of orders, and every pair has both children;
+   - `imb_desk_mean` is the same in both arms. It is the desk's imbalance at arrival, and both
+     children of a pair share it;
+   - B0's cost, crossing attempts and passive share look like normal production;
+   - B1 shows zero crossing attempts apart from stops and timeouts.
+7. Fix any logging gaps. Then set the counter to zero and start the real sample.
+
+**During the test**
+8. Run the harm check of section 9 once a week. Do not look at the saving for any other purpose.
+9. Keep a note of every operational fault and every use of the kill switch.
+
+**At the planned sample (4,000 pairs for the FIFO contracts, 1,000 for ZT)**
+10. Run the script once on all records and apply the decision rule of section 7. The FIFO and ZT
+    results are read separately, each when its own sample is complete.
