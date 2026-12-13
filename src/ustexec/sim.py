@@ -29,14 +29,15 @@ from ustexec.features import Flow, features
 BOOK_OUT_TICKS = 4  # penalty when a market sweep runs out of displayed depth
 
 
-def _unit_hash(o: VOrder) -> float:
+def _unit_hash(o: VOrder, per_join: bool = True) -> float:
     """A repeatable pseudo-random number in [0, 1) for an order's current rest (same for twin policies
-    that are in the same state)."""
+    that are in the same state). ``per_join`` False: one number per parent and price, whatever the
+    number of joins."""
     x = (
         (o.t_arr * 1_000_003)
         ^ (o.rest_px * 999_331)
         ^ (o.total * 7_919)
-        ^ (o.n_join * 104_729)
+        ^ ((o.n_join if per_join else 0) * 104_729)
         ^ int(o.is_buy)
     )
     x = (x * 2_654_435_761) & 0xFFFFFFFF
@@ -132,6 +133,26 @@ class Policy:
     race_mode: str = (
         "replace"  # "replace" the imbalance trigger, "and" (filter it) or "or" (add to it)
     )
+    # Follow the market (large orders, 2026-12-13): our order is "stranded" when the market has
+    # re-formed below it (for a buy: the real best ask is at or below our resting price, so we are
+    # alone at a price every other bid has left). After follow_ms in that state, cancel and re-join
+    # the real touch at the back of its queue. -1 = off (the order stays, as B0 and B1 do).
+    follow_ms: float = -1.0
+    # ... and follow at once when the lots we bought while stranded (lone-quote fills of this rest)
+    # reach this share of (those lots + the real touch queue below us): the far side that has
+    # re-formed at our price is then large against the queue we would join (0 = off).
+    follow_share: float = 0.0
+    # ... follow_alone: start the wait as soon as we are alone at a price better than every other
+    # order on our side (what a desk can observe), also when we stepped inside a wide spread
+    # ourselves; after following, do not step back inside until the quoted prices change.
+    follow_alone: bool = False
+    # STRESS (approximations of the lead's R0 / RK worlds, 2026-12-13). resid_certain: a crossing add
+    # that is the remainder of an aggressor which traded on our side in the same exchange event is
+    # always credited (it would have traded with us in the same match), whatever lone_kappa and
+    # crossadd_credit say. lone_once: one lone_kappa draw per parent and price, from the parent's
+    # remaining size (hidden size and re-joins change nothing).
+    resid_certain: bool = False
+    lone_once: bool = False
     # Data-driven optimal policy (ustexec.mdp): a lookup from the discretized state to an action.
     table: tuple[int, ...] | None = None  # action per state index; mdp.DEFAULT (-1) = B1
     explore: float = 0.0  # DATA COLLECTION: chance of a random non-cross action at a new state
@@ -193,6 +214,11 @@ class VOrder:
     back_t: int = 0
     n_back: int = 0  # number of back-offs
     need_slice: bool = False  # a slice finished during this event: plan the next at the event's end
+    strand_t: int = 0  # follow_ms: when the market first re-formed below our resting price
+    n_follow: int = 0  # number of times the order followed the market down (follow_ms)
+    lone_fill: int = 0  # lots filled by crossing adds since the current rest became stranded
+    follow_ref: tuple[int, int] = (0, 0)  # follow_alone: quoted prices when we last followed
+    px_draw: dict[int, bool] = field(default_factory=dict)  # lone_once: price -> the level breaks
     acc_pr: float = 0.0  # fractional pro-rata credit carried between prints
     acc_hc: float = 0.0  # fractional haircut credit carried between prints
     behind_done: bool = False  # stepped up from behind: do not go behind again
@@ -431,6 +457,7 @@ class Sim:
         lvl = (self.book.bids if o.is_buy else self.book.asks).get(px)
         o.rest_px = px
         o.join_t = self.now
+        o.lone_fill = 0
         o.ahead = dict(lvl.orders) if lvl is not None else {}
         o.ahead_qty = lvl.qty if lvl is not None else 0
         o.n_join += 1
@@ -543,15 +570,37 @@ class Sim:
             if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
                 o.need_slice = True  # decide the next slice once this exchange event is complete
 
-    def on_cross_add(self, is_bid: bool, px: int, size: int) -> None:
+    def on_cross_add(self, is_bid: bool, px: int, size: int, resid: bool = False) -> None:
         """A real order was added (or moved) on side ``is_bid`` at a price that crosses our resting
-        order. The real book had nothing in front of it there, so our order is what it trades with."""
+        order. The real book had nothing in front of it there, so our order is what it trades with.
+        ``resid``: the add is the remainder of an aggressor that traded in this exchange event."""
         for o in self.active:
             if o.rest_px == 0 or o.is_buy == is_bid or o.rem <= 0:
                 continue
             if (px <= o.rest_px) if o.is_buy else (px >= o.rest_px):
+                had = o.rem
+                if resid and o.policy.resid_certain:
+                    cap = o.disp if o.disp > 0 else size
+                    self._fill(o, o.rest_px, min(size, cap), passive=True, src="resid")
+                    o.lone_fill += had - o.rem
+                    if o.disp == 0 and o.policy.slice_frac + o.policy.slice_lots > 0 and o.rem > 0:
+                        o.need_slice = True
+                    continue
                 kap = o.policy.lone_kappa
-                if kap is not None:
+                if kap is not None and o.policy.lone_once:
+                    ok = o.px_draw.get(o.rest_px)
+                    if ok is None:  # the parent's only draw at this price
+                        far_px = o.rest_px + self.tick if o.is_buy else o.rest_px - self.tick
+                        far_q = self.book.level_qty(not o.is_buy, far_px) or o.rem
+                        i = o.rem / (o.rem + far_q)
+                        ok = (
+                            _unit_hash(o, per_join=False)
+                            < kap[min(len(kap) - 1, int(i * len(kap)))]
+                        )
+                        o.px_draw[o.rest_px] = ok
+                    if not ok:
+                        continue
+                elif kap is not None:
                     key = (o.rest_px, o.n_join)
                     if (
                         o.ep_key != key
@@ -567,6 +616,7 @@ class Sim:
                 credit = int(size * o.policy.crossadd_credit)
                 cap = o.disp if o.disp > 0 else credit
                 self._fill(o, o.rest_px, min(credit, cap), passive=True, src="crossadd")
+                o.lone_fill += had - o.rem
                 if o.disp == 0 and o.policy.slice_frac + o.policy.slice_lots > 0 and o.rem > 0:
                     o.need_slice = True
 
@@ -653,6 +703,21 @@ class Sim:
         adverse = (micro - o.micro0) if o.is_buy else (o.micro0 - micro)
         if o.away_t and o.rest_px == own_px:
             o.away_t = 0  # the price came back to our order
+        if p.follow_alone:  # alone at a price better than the rest of our side
+            stranded = (
+                p.follow_ms >= 0
+                and o.rest_px != 0
+                and ((o.rest_px > bb) if o.is_buy else (o.rest_px < ba))
+            )
+        else:  # ... and the far side has re-formed at our price
+            stranded = (
+                p.follow_ms >= 0
+                and o.rest_px != 0
+                and ((o.rest_px >= ba) if o.is_buy else (o.rest_px <= bb))
+            )
+        if not stranded:
+            o.strand_t = 0
+            o.lone_fill = 0
         if adverse >= p.stop_ticks:
             o.stopped = True
             o.pend_kind, o.pend_t = "sweep", ts + self.latency_ns
@@ -683,6 +748,24 @@ class Sim:
                 o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
             elif o.rest_px != own_px:
                 self._schedule_join(o, ts, self.latency_ns)
+        elif stranded:
+            # The other orders at our price are gone and the far side now quotes there: we are alone
+            # one tick (or more) better than the market. Give it follow_ms, then join the real touch.
+            if o.strand_t == 0:
+                o.strand_t = ts
+            wait = int(p.follow_ms * 1e6)
+            heavy = (
+                p.follow_share > 0
+                and o.lone_fill > 0
+                and o.lone_fill >= p.follow_share * (o.lone_fill + own_q)
+            )
+            if heavy or ts - o.strand_t >= wait:
+                o.strand_t = 0
+                o.n_follow += 1
+                o.follow_ref = (bb, ba)
+                self._schedule_join(o, ts, self.latency_ns)
+            else:
+                o.wake_t = o.strand_t + wait
         elif self._backoff(o, ts, imb, own_px, bb, ba):
             pass
         elif self._cross_now(o, ts, imb, far_q, far_px, own_px):
@@ -695,6 +778,7 @@ class Sim:
                 if o.is_buy
                 else (o.rest_px == 0 or o.rest_px > ba - self.tick)
             )
+            and not (p.follow_alone and o.follow_ref == (bb, ba))
         ):
             # the spread has opened: rest one tick inside it, first in the queue that forms there
             self._schedule_join(
@@ -1064,6 +1148,7 @@ def run(
     last_tob: tuple[int, int, int, int] = (0, 0, 0, 0)
     ev = -1  # index of the current exchange event (F_LAST records)
     at_start = True
+    ev_bid_hi, ev_ask_lo = 0, 0  # this event's highest filled bid price and lowest filled ask price
     for k in range(len(recs)):
         if at_start and (sim.active or sim.shadow_q) and int(ts_a[k]) >= sim.next_pend:
             sim.exec_due(int(ts_a[k]))
@@ -1074,13 +1159,20 @@ def run(
             if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
                 sim.flow.on("trade", is_bid, int(sz_a[k]), int(ts_a[k]))
             sim.on_fill(int(oid_a[k]), is_bid, int(px_a[k]), int(sz_a[k]), int(ts_a[k]))
+            if is_bid:
+                ev_bid_hi = max(ev_bid_hi, int(px_a[k]))
+            else:
+                ev_ask_lo = min(ev_ask_lo, int(px_a[k])) if ev_ask_lo else int(px_a[k])
         elif a == b"A":
             is_bid = side[k] == b"B"
             book.add(int(oid_a[k]), is_bid, int(px_a[k]), int(sz_a[k]))
             if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
                 sim.flow.on("add", is_bid, int(sz_a[k]), int(ts_a[k]))
             if sim.active:
-                sim.on_cross_add(is_bid, int(px_a[k]), int(sz_a[k]))
+                # the remainder of an aggressor: resting orders of the other side traded at this
+                # price or better earlier in the same exchange event
+                resid = (0 < ev_ask_lo <= int(px_a[k])) if is_bid else (ev_bid_hi >= int(px_a[k]))
+                sim.on_cross_add(is_bid, int(px_a[k]), int(sz_a[k]), resid)
         elif a == b"C":
             oid = int(oid_a[k])
             cloc = book.where.get(oid)
@@ -1109,6 +1201,7 @@ def run(
             book.clear()
         if not fl[k] & F_LAST:
             continue
+        ev_bid_hi, ev_ask_lo = 0, 0
         ts = int(ts_a[k])
         ev += 1
         if next_dir is not None:

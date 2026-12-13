@@ -478,10 +478,61 @@ def base_policies(root: str) -> list[Policy]:
     return worlds(root, "B0", theta=TH, stop_ticks=STOP) + worlds(root, "wide_never", **_W)
 
 
+# Large-order study (research/beat_b1/large_orders.md): B1 plus "follow the market" after a wait.
+FOLLOW_MS = {"f0": 0.0, "f50": 50.0, "f200": 200.0, "f1000": 1000.0, "f5000": 5000.0}
+
+
+def worlds_x(root: str, name: str, **kw: Any) -> list[Policy]:
+    """The four scorecard worlds plus this study's approximations of the lead's R0 and RK worlds:
+    XR0_ = aggressor remainders certain, no other lone-quote credit; XRK_ = remainders certain, other
+    crossing adds by the calibrated curve with one draw per parent and price (remaining size)."""
+    return [
+        *worlds(root, name, **kw),
+        Policy(f"XR0_{name}", **kw, crossadd_credit=0.0, resid_certain=True),
+        Policy(
+            f"XRK_{name}", **kw, lone_kappa=kappa_table(root), lone_once=True, resid_certain=True
+        ),
+    ]
+
+
+def large_screen(root: str) -> list[Policy]:
+    out = worlds(root, "wide_never", **_W)  # repeats B1: the scorecard checks it against the base
+    for name, ms in FOLLOW_MS.items():
+        out += worlds(root, f"wide_{name}", **_W, follow_ms=ms)
+    return out
+
+
+def large_screen2(root: str) -> list[Policy]:
+    """References in the two extra worlds, the timer rule there, and the desk-observable form."""
+    out = worlds_x(root, "B0", theta=TH, stop_ticks=STOP)[4:]
+    out += worlds_x(root, "wide_never", **_W)[4:]
+    for name in ("f0", "f50", "f200", "f1000"):
+        out += worlds_x(root, f"wide_{name}", **_W, follow_ms=FOLLOW_MS[name])[4:]
+    for name in ("f50", "f200"):
+        out += worlds_x(
+            root, f"wide_a{name[1:]}", **_W, follow_ms=FOLLOW_MS[name], follow_alone=True
+        )
+    return out
+
+
+def large_screen3(root: str) -> list[Policy]:
+    """The lone-fill share trigger on top of the 200 ms wait, and B0 with the same follow rule."""
+    out: list[Policy] = []
+    for sh in (0.05, 0.1, 0.2):
+        out += worlds_x(
+            root, f"wide_f200s{int(sh * 100):02d}", **_W, follow_ms=200.0, follow_share=sh
+        )
+    out += worlds_x(root, "B0_f200", theta=TH, stop_ticks=STOP, follow_ms=200.0)
+    return out
+
+
 # Policy sets that depend on the contract: name -> function of the root. Research agents add theirs here.
 ROOT_SETS: dict[str, Callable[[str], list[Policy]]] = {
     "calib": calib_policies,
     "base": base_policies,
+    "large_screen": large_screen,
+    "large_screen2": large_screen2,
+    "large_screen3": large_screen3,
 }
 
 SETS = {
@@ -707,10 +758,11 @@ def one_day(
                 "timed_out": o.timed_out,
                 "dur_s": (o.t_done - o.t_arr) / 1e9,
                 "n_back": o.n_back,
+                "n_follow": o.n_follow,
                 **{f"x0_{n}": v for n, v in zip(FEATURES, o.x0, strict=False)},
                 **{
                     f"src_{k}": o.src.get(k, 0) / o.total
-                    for k in ("same", "through", "crossadd", "prorata", "aggr", "bookout")
+                    for k in ("same", "through", "crossadd", "resid", "prorata", "aggr", "bookout")
                 },
             }
         )
