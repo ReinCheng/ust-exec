@@ -38,3 +38,7 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   are informed (side agrees with the next-minute move ~75-80%). Two replay defects that handicapped B0
   fixed (8b5adef: per-order liquidity ledger, re-join timing). Test-day erratum re-run in `runs/test_fixed`.
   Do NOT describe B1 as "the optimum" or "confirmed 20%" without these qualifications.
+- 2026-12-13: live A/B plan for small orders written at the owner's request
+  (`research/LIVE_AB_PLAN_2026-12-13.md`; analysis `scripts/live_ab_analysis.py`, power
+  `scripts/live_ab_power.py`). Recommended: split each parent into a B0 half and a B1 half; 4,000 pairs
+  (FIFO) and 1,000 (ZT). The desk runs it; Claude never places orders. Test-day erratum: 19.2% [7.0, 28.3].
