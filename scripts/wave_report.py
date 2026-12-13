@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import sys
 
 import numpy as np
@@ -25,7 +26,12 @@ def load(path: str) -> pd.DataFrame:
             d["root"] = r
             raw = d["size"] * DV01_USD[r] / 1000
             d["dv01_k"] = TARGETS[np.abs(raw.to_numpy()[:, None] - TARGETS[None, :]).argmin(axis=1)]
-            d["cost_bp"] = d["cost_ticks"] * TICK_USD[r] / DV01_USD[r]
+            # Primary benchmark (owner, 2026-12-12): the arrival top-of-book weighted mid
+            # (bid x ask size + ask x bid size) / (bid size + ask size). Set USTEXEC_BENCH=mid for the mid.
+            col = (
+                "cost_ticks" if os.environ.get("USTEXEC_BENCH") == "mid" else "cost_vs_micro_ticks"
+            )
+            d["cost_bp"] = d[col] * TICK_USD[r] / DV01_USD[r]
             d["file"] = f.stem
             parts.append(d)
     return pd.concat(parts, ignore_index=True)
