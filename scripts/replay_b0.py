@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import argparse
+import os
 import random
 import time
 import tomllib
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -40,7 +44,10 @@ SIZES = {
 }
 
 # B0's parameters are the desk's and stay private (private/desk_algo.toml, git-ignored).
-_B0 = tomllib.loads((REPO / "private" / "desk_algo.toml").read_text())["b0"]
+# USTEXEC_DESK_ALGO points at the file from another checkout (a worktree has no private/ folder).
+_B0 = tomllib.loads(
+    Path(os.environ.get("USTEXEC_DESK_ALGO") or REPO / "private" / "desk_algo.toml").read_text()
+)["b0"]
 TH, STOP = float(_B0["imbalance_threshold"]), float(_B0["stop_ticks"])
 
 POLICIES = [
@@ -448,8 +455,37 @@ def calib_policies(root: str) -> list[Policy]:
     ]
 
 
+WORLDS = {  # fill-rule worlds; every candidate is judged against B1 inside the same world
+    "K_": "calibrated lone-quote fills (primary)",
+    "": "full lone-quote credit (optimistic)",
+    "STRESS_noxadd_": "no lone-quote credit (pessimistic)",
+    "STRESS_noadv_": "cancels ahead of us do not move us up",
+}
+
+
+def worlds(root: str, name: str, **kw: Any) -> list[Policy]:
+    """One rule in the four fill-rule worlds (see WORLDS); the names differ only by the prefix."""
+    return [
+        Policy(f"K_{name}", **kw, lone_kappa=kappa_table(root)),
+        Policy(name, **kw),
+        Policy(f"STRESS_noxadd_{name}", **kw, crossadd_credit=0.0),
+        Policy(f"STRESS_noadv_{name}", **kw, cancel_advances=False),
+    ]
+
+
+def base_policies(root: str) -> list[Policy]:
+    """The two references, B0 and B1 (wide_never), in every world. Run once; candidates pair to it."""
+    return worlds(root, "B0", theta=TH, stop_ticks=STOP) + worlds(root, "wide_never", **_W)
+
+
+# Policy sets that depend on the contract: name -> function of the root. Research agents add theirs here.
+ROOT_SETS: dict[str, Callable[[str], list[Policy]]] = {
+    "calib": calib_policies,
+    "base": base_policies,
+}
+
 SETS = {
-    "calib": [],
+    **{k: [] for k in ROOT_SETS},
     "backoff": BACKOFF,
     "test_main": TEST_MAIN,
     "large_xa50": LARGE_XA50,
@@ -628,7 +664,7 @@ def one_day(
         "race": lambda: RACE,
         "race2": lambda: RACE2,
         "mdp": lambda: mdp_policies(root, day),
-        "calib": lambda: calib_policies(root),
+        **{k: (lambda f=f: f(root)) for k, f in ROOT_SETS.items()},
     }.get(policy_set, lambda: SETS[policy_set])()
     pols = [p for p in pool if names is None or p.name in names]
     cross = None
