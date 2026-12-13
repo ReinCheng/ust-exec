@@ -1,12 +1,16 @@
 """Fit the data-driven optimal policy by value iteration (ustexec.mdp.solve), cross-fitted by day.
 
 Development days are split by position in the sorted list: even positions are fold 0, odd fold 1.
-The table applied to fold f is fitted on the other fold only. Two variants:
-- ``mdp``: every action may replace B1's where the data support it;
-- ``mdpx``: only "cross now" may replace B1's action (a pure optimal-stopping problem).
+The table applied to fold f is fitted on the other fold only. Two solvers:
+- ``mdp``: value iteration on the empirical transition model (all logged transitions, shadow
+  crosses included) until the Bellman equation holds;
+- ``mdppi``: one policy-iteration step from B1 with Monte Carlo returns: Q_B1(s, a) is the
+  realized cost of taking a at s and then following B1 (B1 rows from the pure-B1 logging policy,
+  other actions from the single exploration deviation of each exploring order, crosses from the
+  shadow crosses plus B1's value at the state after a miss).
 
-Writes runs/mdp/tables/{mdp,mdpx}_<root>_fold<f>.npy, folds.json, and a full-sample fit
-(all development days) used only to describe the policy (research/mdp/policy_<root>.csv).
+Writes runs/mdp/tables/<variant>_<root>_fold<f>.npy, folds.json, and a full-sample fit
+(all development days) used only to describe the policy (research/mdp/policy_<variant>_<root>.csv).
 """
 
 from __future__ import annotations
@@ -24,10 +28,7 @@ from ustexec.mbo import REPO
 LAMBDA = 1e-4  # ticks per lot per second waited: keeps the problem proper (orders must finish)
 MIN_N = 300
 T_MIN = 3.0
-VARIANTS = {
-    "mdp": (mdp.A_TOUCH, mdp.A_INSIDE, mdp.A_BEHIND, mdp.A_CROSS, mdp.A_WAIT),
-    "mdpx": (mdp.A_CROSS,),
-}
+VARIANTS = ("mdp", "mdppi")
 
 
 def load(root: str) -> pd.DataFrame:
@@ -48,6 +49,64 @@ def model(d: pd.DataFrame) -> mdp.Model:
         s2=d["s2"].to_numpy(np.int64),
         c=d["t_arr"].to_numpy(np.int64),  # orders arriving together share one market path
     )
+
+
+def returns(d: pd.DataFrame) -> mdp.Returns:
+    """Realized costs of (state, action) followed by B1 (see the module docstring)."""
+    y_all = d["g"] + LAMBDA * d["t_left"]
+    base = (d["pol"] == 0) & (d["a"] != mdp.A_CROSS)
+    alt = (d["pol"] == 1) & (d["dev"] == 1)
+    cross = (d["pol"] == 0) & (d["a"] == mdp.A_CROSS)
+    b = d[base]
+    vb = (y_all[base]).groupby(b["s"]).agg(["mean", "size"])
+    vb = vb[vb["size"] >= 30]["mean"]
+    none = np.array([mdp.decode(int(x))["status"] == mdp.NONE for x in b["s"]])
+    fallback = float(y_all[base][none].mean()) if none.any() else float(y_all[base].mean())
+    x = d[cross]
+    cont = x["s2"].map(vb).fillna(fallback)
+    y_cross = x["r"] + LAMBDA * x["dt_s"] + x["w"] * cont
+    parts = [
+        (b["s"], b["a"], y_all[base], b["t_arr"]),
+        (d.loc[alt, "s"], d.loc[alt, "a"], y_all[alt], d.loc[alt, "t_arr"]),
+        (x["s"], x["a"], y_cross, x["t_arr"]),
+    ]
+    return mdp.Returns(
+        s=np.concatenate([p[0].to_numpy(np.int64) for p in parts]),
+        a=np.concatenate([p[1].to_numpy(np.int64) for p in parts]),
+        y=np.concatenate([p[2].to_numpy(np.float64) for p in parts]),
+        c=np.concatenate([p[3].to_numpy(np.int64) for p in parts]),
+    )
+
+
+def fit(var: str, d: pd.DataFrame) -> mdp.Solution:
+    if var == "mdp":
+        return mdp.solve(model(d), min_n=MIN_N, t_min=T_MIN)
+    return mdp.improve(returns(d), min_n=MIN_N, t_min=T_MIN)
+
+
+def heldout_gain(sol: mdp.Solution, held: mdp.Returns) -> tuple[float, float, int]:
+    """On held-out days: mean realized advantage (B1 minus chosen action, ticks) over the
+    held-out visits of the switched states, its cluster-robust t, and the number of visits."""
+    ns, na = mdp.N_STATES, len(mdp.ACTIONS)
+    wide = np.array([mdp.decode(i)["spread"] == 1 for i in range(ns)])
+    dflt = np.where(wide, mdp.A_INSIDE, mdp.A_TOUCH)
+    key = held.s * na + held.a
+    q, _, n = mdp.clustered_mean(key, held.y, held.c, ns * na)
+    q, n = q.reshape(ns, na), n.reshape(ns, na)
+    sw = np.flatnonzero(sol.policy != mdp.DEFAULT)
+    gains, wts = [], []
+    for i in sw:
+        a = int(sol.policy[i])
+        if n[i, a] > 0 and n[i, dflt[i]] > 0:
+            gains.append(q[i, dflt[i]] - q[i, a])
+            wts.append(n[i, dflt[i]])
+    if not gains:
+        return float("nan"), float("nan"), 0
+    gw = np.average(gains, weights=wts)
+    # crude t: weighted gains across switched states (states as units)
+    gs = np.asarray(gains)
+    t = gs.mean() / (gs.std(ddof=1) / np.sqrt(len(gs))) if len(gs) > 1 else float("nan")
+    return float(gw), float(t), int(np.sum(wts))
 
 
 def describe(sol: mdp.Solution, v_b1: np.ndarray) -> pd.DataFrame:
@@ -90,13 +149,13 @@ def main() -> None:
         folds.update(fold)
         d["fold"] = d["day"].map(fold)
         no_policy = np.full(mdp.N_STATES, mdp.DEFAULT)
-        for var, allowed in VARIANTS.items():
+        for var in VARIANTS:
             for f in (0, 1):
-                m = model(d[d["fold"] != f])
-                sol = mdp.solve(m, min_n=MIN_N, t_min=T_MIN, allowed=allowed)
+                train, test = d[d["fold"] != f], d[d["fold"] == f]
+                sol = fit(var, train)
                 np.save(tdir / f"{var}_{root}_fold{f}.npy", sol.policy.astype(np.int64))
-                held = model(d[d["fold"] == f])
-                # model values on the held-out fold's own transitions: B1 vs the fitted table
+                g, t, nv = heldout_gain(sol, returns(test))
+                held = model(test)
                 v_b1_h = mdp.evaluate(held, no_policy)
                 v_pol_h = mdp.evaluate(held, sol.policy)
                 visits = np.bincount(held.s, minlength=mdp.N_STATES).astype(float)
@@ -114,20 +173,21 @@ def main() -> None:
                         "fit_on_fold": 1 - f,
                         "applied_to_fold": f,
                         "iters": sol.iters,
-                        "n_train": len(m.s),
                         "states_changed": int((sol.policy != mdp.DEFAULT).sum()),
                         **{
                             f"n_{mdp.ACTIONS[x]}": int((sol.policy == x).sum())
                             for x in range(len(mdp.ACTIONS))
                         },
+                        "heldout_mc_gain_ticks": g,
+                        "heldout_mc_t_states": t,
+                        "heldout_visits": nv,
                         "heldout_model_b1": float(np.average(v_b1_h, weights=wgt)),
                         "heldout_model_table": float(np.average(v_pol_h, weights=wgt)),
                     }
                 )
             # full-sample fit: description only (not used in any backtest)
-            m = model(d)
-            sol = mdp.solve(m, min_n=MIN_N, t_min=T_MIN, allowed=allowed)
-            v_b1 = mdp.evaluate(m, no_policy)
+            sol = fit(var, d)
+            v_b1 = mdp.evaluate(model(d), no_policy)
             desc = describe(sol, v_b1)
             desc.round(4).to_csv(rdir / f"policy_{var}_{root}.csv", index=False)
     (tdir / "folds.json").write_text(json.dumps(folds, indent=1))

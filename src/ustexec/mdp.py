@@ -47,6 +47,7 @@ NONE, T_BACK, T_MID, T_FRONT, INSIDE, B_BACK, B_FRONT = range(7)
 
 ACTIONS = ("touch", "inside", "behind", "cross", "wait")
 A_TOUCH, A_INSIDE, A_BEHIND, A_CROSS, A_WAIT = range(5)
+ACTIONS_ALL = (A_TOUCH, A_INSIDE, A_BEHIND, A_CROSS, A_WAIT)
 DEFAULT = -1
 
 RADIX = (
@@ -311,3 +312,63 @@ def evaluate(m: Model, policy: np.ndarray, max_iter: int = 1000, tol: float = 1e
         if done:
             break
     return v
+
+
+# ----- one policy-improvement step over B1 with Monte Carlo returns ------------------------------
+
+
+def clustered_mean(
+    key: np.ndarray, y: np.ndarray, c: np.ndarray, size: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per key: mean of ``y``, its cluster-robust standard error (clusters ``c``) and the count."""
+    n = np.bincount(key, minlength=size).astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.bincount(key, weights=y, minlength=size) / n
+    e = y - mean[key]
+    _, cid = np.unique(c, return_inverse=True)
+    mult = int(cid.max()) + 1 if len(cid) else 1
+    g, ginv = np.unique(key.astype(np.int64) * mult + cid, return_inverse=True)
+    gs = np.bincount(ginv, weights=e)
+    var = np.bincount(g // mult, weights=gs * gs, minlength=size)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        se = np.sqrt(var) / n
+    return mean, se, n
+
+
+@dataclass(slots=True)
+class Returns:
+    """Realized costs to completion: from state ``s`` the order took action ``a`` (then B1)."""
+
+    s: np.ndarray
+    a: np.ndarray
+    y: np.ndarray
+    c: np.ndarray  # cluster (orders arriving together)
+
+
+def improve(
+    ret: Returns, min_n: int = 200, t_min: float = 3.0, allowed: tuple[int, ...] = ACTIONS_ALL
+) -> Solution:
+    """One policy-iteration step from B1: Q_B1(s, a) = mean realized cost of taking a at s and
+    following B1 afterwards; switch from B1's action where another action is cheaper by at least
+    ``t_min`` cluster-robust standard errors of the difference and has ``min_n`` samples."""
+    ns, na = N_STATES, len(ACTIONS)
+    key = ret.s.astype(np.int64) * na + ret.a.astype(np.int64)
+    mean, se, n = clustered_mean(key, ret.y, ret.c, ns * na)
+    q, se2, n2 = mean.reshape(ns, na), se.reshape(ns, na), n.reshape(ns, na)
+    wide = _wide()
+    dflt = np.where(wide, A_INSIDE, A_TOUCH)
+    rows = np.arange(ns)
+    qd, sed = q[rows, dflt], np.nan_to_num(se2[rows, dflt])
+    best = qd.copy()
+    pol = np.full(ns, DEFAULT, dtype=np.int64)
+    for a in allowed:
+        qa = q[:, a]
+        ok = (n2[:, a] >= min_n) & np.isfinite(qa) & np.isfinite(qd) & (a != dflt)
+        if a == A_INSIDE:
+            ok &= wide
+        sdiff = np.sqrt(np.nan_to_num(se2[:, a]) ** 2 + sed**2)
+        ok &= (qd - qa) >= t_min * sdiff
+        better = ok & (qa < best)
+        best = np.where(better, qa, best)
+        pol = np.where(better, a, pol)
+    return Solution(v=best, q=q, n=n2, se=se2, policy=pol, iters=1)

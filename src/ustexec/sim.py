@@ -104,6 +104,7 @@ class Policy:
     # Data-driven optimal policy (ustexec.mdp): a lookup from the discretized state to an action.
     table: tuple[int, ...] | None = None  # action per state index; mdp.DEFAULT (-1) = B1
     explore: float = 0.0  # DATA COLLECTION: chance of a random non-cross action at a new state
+    explore_once: bool = False  # ... at most one such deviation per order (then B1 to the end)
     log_states: bool = False  # DATA COLLECTION: log every state change and a shadow cross
     mdp_split: int = 0  # orders larger than this many lots use the size=1 half of the table
     mdp_depth: int = 1000  # far touch queue (lots) above which the depth digit is 1
@@ -164,8 +165,10 @@ class VOrder:
     own0: int = 0  # our side's best price at arrival (mdp "moves" digit)
     cur_state: int = -1  # mdp: state at the last decision epoch
     cur_action: int = -1  # mdp: action chosen at that epoch
-    # mdp log: (ts, state, action, (bid + ask) / tick, rem, cash) at every new state
-    log: list[tuple[int, int, int, int, int, float]] = field(default_factory=list)
+    # mdp log: (ts, state, action, (bid + ask) / tick, rem, cash, deviation) at every new state
+    # and whether that action was an exploration deviation (1) or not (0)
+    log: list[tuple[int, int, int, int, int, float, int]] = field(default_factory=list)
+    deviated: bool = False  # mdp data collection: this order has made its exploration deviation
     # shadow crosses: (log index, lots filled, cash, (bid + ask) / tick after, state after, ts)
     shadow: list[tuple[int, int, float, int, int, int]] = field(default_factory=list)
 
@@ -708,12 +711,18 @@ class Sim:
             a = p.table[s] if p.table is not None else mdp.DEFAULT
             if a == mdp.DEFAULT or (a == mdp.A_INSIDE and not wide):
                 a = mdp.default_action(wide)
-            if p.explore > 0 and self.rng.random() < p.explore:
-                opts = [x for x in mdp.feasible(wide) if x != mdp.A_CROSS]
+            dev = 0
+            if (
+                p.explore > 0
+                and not (p.explore_once and o.deviated)
+                and self.rng.random() < p.explore
+            ):
+                opts = [x for x in mdp.feasible(wide) if x not in (mdp.A_CROSS, a)]
                 a = opts[int(self.rng.integers(len(opts)))]
+                o.deviated, dev = True, 1
             o.cur_state, o.cur_action = s, a
             if p.log_states:
-                o.log.append((ts, s, a, (bb + ba) // self.tick, o.rem, o.cash))
+                o.log.append((ts, s, a, (bb + ba) // self.tick, o.rem, o.cash, dev))
                 if a != mdp.A_CROSS:  # what crossing now would have done, without doing it
                     self.shadow_seq += 1
                     heapq.heappush(

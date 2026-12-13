@@ -519,7 +519,7 @@ def mdp_policies(root: str, day: str) -> list[Policy]:
         Policy("XA50_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.5),
         Policy("XA50_wide_never", **_W, crossadd_credit=0.5),
     ]
-    for var in ("mdp", "mdpx"):
+    for var in ("mdp", "mdppi"):
         path = tdir / f"{var}_{root}_fold{folds[day]}.npy"
         tab = tuple(int(x) for x in np.load(path))
         out += [

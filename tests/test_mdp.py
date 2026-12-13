@@ -158,3 +158,18 @@ def test_design_effect_of_duplicated_samples_is_two() -> None:
     )
     d = mdp.design_effect(m, np.zeros(mdp.N_STATES))
     assert abs(d[0, mdp.A_TOUCH] - 2.0) < 1e-9 and d[0, mdp.A_CROSS] == 1.0
+
+
+def test_policy_improvement_uses_clustered_evidence() -> None:
+    rng = np.random.default_rng(3)
+    n = 2000
+    s = np.zeros(2 * n, dtype=np.int64)
+    a = np.r_[np.full(n, mdp.A_TOUCH), np.full(n, mdp.A_WAIT)]
+    y = np.r_[0.10 + rng.normal(0, 0.3, n), 0.05 + rng.normal(0, 0.3, n)]
+    independent = mdp.Returns(s=s, a=a, y=y, c=np.arange(2 * n))
+    assert mdp.improve(independent, min_n=100, t_min=3.0).policy[0] == mdp.A_WAIT
+    # the same gain from only 10 clusters of identical paths is not evidence
+    paths = np.repeat(np.arange(10), n // 10)
+    yc = np.r_[0.10 + rng.normal(0, 0.3, 10)[paths], 0.05 + rng.normal(0, 0.3, 10)[paths]]
+    clustered = mdp.Returns(s=s, a=a, y=yc, c=np.r_[paths, paths])
+    assert mdp.improve(clustered, min_n=100, t_min=3.0).policy[0] == mdp.DEFAULT
