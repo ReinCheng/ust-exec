@@ -242,7 +242,31 @@ SMALL8 = [
     Policy("shortq10_never", **_N, short_q_mult=10.0),
     Policy("behind20", theta=TH, stop_ticks=STOP, behind_imb=0.2),
 ]
+# Final development round (simulator 5094350, uniform arrivals over each 5-minute window, seed 2).
+FINAL_DEV = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("th+0.02", theta=TH + 0.02, stop_ticks=STOP),
+    Policy("th+0.03", theta=TH + 0.03, stop_ticks=STOP),
+    Policy("th+0.05", theta=TH + 0.05, stop_ticks=STOP),
+    Policy("never_cross", **_N),
+    Policy("slice10_never", **_N, slice_frac=0.10),
+    Policy("slice05_never", **_N, slice_frac=0.05),
+    Policy("adapt_never", **_N, adaptive_display=True),
+    Policy("adapt_th3", theta=TH + 0.03, stop_ticks=STOP, adaptive_display=True),
+    Policy("slice10_th3", theta=TH + 0.03, stop_ticks=STOP, slice_frac=0.10),
+    Policy("slice10_never_sw120", **_N, slice_frac=0.10, switch_s=120.0, switch_theta=TH),
+    Policy("slice10_never_sw300", **_N, slice_frac=0.10, switch_s=300.0, switch_theta=TH),
+    Policy("behind20", theta=TH, stop_ticks=STOP, behind_imb=0.2),
+    Policy("shortq3_th3", theta=TH + 0.03, stop_ticks=STOP, short_q_mult=3.0),
+    Policy("STRESS_noadv_B0", theta=TH, stop_ticks=STOP, cancel_advances=False),
+    Policy("STRESS_noadv_th+0.03", theta=TH + 0.03, stop_ticks=STOP, cancel_advances=False),
+    Policy("STRESS_noadv_slice10_never", **_N, slice_frac=0.10, cancel_advances=False),
+    Policy("STRESS_noadv_adapt_never", **_N, adaptive_display=True, cancel_advances=False),
+    Policy("STRESS_absorb_slice10_never", **_N, slice_frac=0.10, absorb=True),
+    Policy("STRESS_absorb_adapt_never", **_N, adaptive_display=True, absorb=True),
+]
 SETS = {
+    "final_dev": FINAL_DEV,
     "small8": SMALL8,
     "small7": SMALL7,
     "small6": SMALL6,
