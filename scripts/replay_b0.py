@@ -420,7 +420,36 @@ BACKOFF = [
     Policy("STRESS_noxadd_wide_never", **_W, crossadd_credit=0.0),
     Policy("STRESS_noxadd_bk20_stay", **_bk(0.2, backoff_stay=True), crossadd_credit=0.0),
 ]
+
+
+def kappa_table(root: str) -> tuple[float, ...]:
+    """Calibrated chance that a lone level breaks, by bin of our share I (scripts/depletion_curve.py):
+    the share of real one-tick states in which the near level cleared first with its last lots executed."""
+    r = pd.read_csv(REPO / "research" / "verify" / "depletion_curve.csv")
+    r = r[r["root"] == root]
+    g = r.assign(w=r["p_exec"].fillna(0) * r["n"]).groupby("bin")[["w", "n"]].sum()
+    return tuple((g["w"] / g["n"]).tolist())
+
+
+def calib_policies(root: str) -> list[Policy]:
+    """B0, B1 and candidates under the calibrated lone-quote rule (prefix K_)."""
+    k = kappa_table(root)
+    return [
+        Policy("B0", theta=TH, stop_ticks=STOP),
+        Policy("wide_never", **_W),
+        Policy("K_B0", theta=TH, stop_ticks=STOP, lone_kappa=k),
+        Policy("K_wide_never", **_W, lone_kappa=k),
+        Policy("K_touch_never", **_N, lone_kappa=k),
+        Policy("K_th+0.03", theta=TH + 0.03, stop_ticks=STOP, lone_kappa=k),
+        Policy("K_th+0.05", theta=TH + 0.05, stop_ticks=STOP, lone_kappa=k),
+        Policy("K_wide_th5", theta=TH + 0.05, stop_ticks=STOP, improve_wide=True, lone_kappa=k),
+        Policy("K_wide_B0", theta=TH, stop_ticks=STOP, improve_wide=True, lone_kappa=k),
+        Policy("K_wide_sw60", **_W, switch_s=60.0, switch_theta=TH, lone_kappa=k),
+    ]
+
+
 SETS = {
+    "calib": [],
     "backoff": BACKOFF,
     "test_main": TEST_MAIN,
     "large_xa50": LARGE_XA50,
@@ -599,6 +628,7 @@ def one_day(
         "race": lambda: RACE,
         "race2": lambda: RACE2,
         "mdp": lambda: mdp_policies(root, day),
+        "calib": lambda: calib_policies(root),
     }.get(policy_set, lambda: SETS[policy_set])()
     pols = [p for p in pool if names is None or p.name in names]
     cross = None

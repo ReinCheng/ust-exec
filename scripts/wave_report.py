@@ -46,6 +46,8 @@ def twin_base(policy: str) -> str:
         return "STRESS_noxadd_B0"
     if policy.startswith("XA50_"):
         return "XA50_B0"
+    if policy.startswith("K_"):
+        return "K_B0"
     return "B0"  # absorb and ttf leave B0 unchanged
 
 

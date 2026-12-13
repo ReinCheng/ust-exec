@@ -418,3 +418,20 @@ def test_rejoin_after_a_cross_is_timed_from_the_cross_not_the_next_event() -> No
     out[4] = (b"N", b"N", 0, 0, 0, F_LAST, 8_000_000)
     o = run(out, T, [(2_000_000, True, 30)], [cross], 500_000)[0]
     assert o.rest_px == 1000 and o.ahead_qty == 90  # order 5 (40 lots) is behind us, not ahead
+
+
+def test_lone_quote_fill_follows_the_calibrated_probability() -> None:
+    # Same case as the lone-quote test: with kappa = 0 the level "holds" and nothing fills;
+    # with kappa = 1 the fill is credited as before.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 10),
+        ("A", "A", 7, 1000, 6),
+    ]
+    base = {"theta": 1.01, "stop_ticks": 1e9, "horizon_s": 1e9}
+    never = Policy("k0", **base, lone_kappa=(0.0,) * 20)
+    always = Policy("k1", **base, lone_kappa=(1.0,) * 20)
+    o0, o1 = run(recs(rows), T, [(2_000_000, True, 4)], [never, always], 500_000)
+    assert o0.rem == 4 and o1.rem == 0

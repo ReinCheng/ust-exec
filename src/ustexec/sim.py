@@ -29,6 +29,23 @@ from ustexec.features import Flow, features
 BOOK_OUT_TICKS = 4  # penalty when a market sweep runs out of displayed depth
 
 
+def _unit_hash(o: VOrder) -> float:
+    """A repeatable pseudo-random number in [0, 1) for an order's current rest (same for twin policies
+    that are in the same state)."""
+    x = (
+        (o.t_arr * 1_000_003)
+        ^ (o.rest_px * 999_331)
+        ^ (o.total * 7_919)
+        ^ (o.n_join * 104_729)
+        ^ int(o.is_buy)
+    )
+    x = (x * 2_654_435_761) & 0xFFFFFFFF
+    x ^= x >> 16
+    x = (x * 0x45D9F3B) & 0xFFFFFFFF
+    x ^= x >> 16
+    return x / 2**32
+
+
 @dataclass(frozen=True, slots=True)
 class Policy:
     name: str
@@ -103,6 +120,12 @@ class Policy:
     cancel_advances: bool = True  # STRESS when False: cancels ahead of us do not move us up
     absorb: bool = False  # STRESS: hidden size must first absorb sell flow at the first slice price
     fill_haircut: float = 1.0  # STRESS: credit only this fraction of each eligible print to us
+    # Calibrated lone-quote fills: when our order is alone at its price and an opposite order arrives
+    # there, the level "breaks" (we are filled, as history went on) with probability
+    # lone_kappa[bin of I], I = our shown size / (our shown size + far size); otherwise it "holds"
+    # and no lone-quote fill is credited while the order rests at that price. 20 bins of I, from
+    # real orders (scripts/depletion_curve.py). None = always credit (the earlier rule).
+    lone_kappa: tuple[float, ...] | None = None
     crossadd_credit: float = 1.0  # STRESS: share of a crossing add credited to a lone resting order
     tt_needs_front: bool = False  # STRESS: no trade-through credit while orders remain ahead of us
     behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
@@ -164,6 +187,8 @@ class VOrder:
     took: dict[int, tuple[int, tuple[bool, int]]] = field(
         default_factory=dict
     )  # real oid -> (lots taken, level)
+    ep_key: tuple[int, int] = (0, 0)  # lone-quote episode: (resting price, join count)
+    ep_ok: bool = True  # this episode's draw: True = the level breaks and lone-quote fills count
     back_ref: int = 0  # back-off: the touch price we stepped back from (0 = not backed off)
     back_t: int = 0
     n_back: int = 0  # number of back-offs
@@ -525,6 +550,20 @@ class Sim:
             if o.rest_px == 0 or o.is_buy == is_bid or o.rem <= 0:
                 continue
             if (px <= o.rest_px) if o.is_buy else (px >= o.rest_px):
+                kap = o.policy.lone_kappa
+                if kap is not None:
+                    key = (o.rest_px, o.n_join)
+                    if (
+                        o.ep_key != key
+                    ):  # first lone-quote event of this rest: does the level break?
+                        o.ep_key = key
+                        shown = o.disp if o.disp > 0 else o.rem
+                        far_px = o.rest_px + self.tick if o.is_buy else o.rest_px - self.tick
+                        far_q = self.book.level_qty(not o.is_buy, far_px) or shown
+                        i = shown / (shown + far_q)
+                        o.ep_ok = _unit_hash(o) < kap[min(len(kap) - 1, int(i * len(kap)))]
+                    if not o.ep_ok:
+                        continue
                 credit = int(size * o.policy.crossadd_credit)
                 cap = o.disp if o.disp > 0 else credit
                 self._fill(o, o.rest_px, min(credit, cap), passive=True, src="crossadd")
