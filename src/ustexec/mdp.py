@@ -140,16 +140,70 @@ class Solution:
     iters: int
 
 
-def _backup(m: Model, v: np.ndarray) -> np.ndarray:
-    nxt = np.where(m.w > 0, v[m.s2], 0.0)
-    return np.asarray(m.r + m.w * nxt, dtype=np.float64)
+@dataclass(slots=True)
+class _Agg:
+    """Sufficient statistics of a Model for value iteration."""
+
+    cnt: np.ndarray  # (N_STATES * n_actions,) samples per (s, a)
+    sr: np.ndarray  # sum of r per (s, a)
+    sr2: np.ndarray  # sum of r^2 per (s, a)
+    key: np.ndarray  # (s, a) key of each (s, a, s2) group
+    s2: np.ndarray  # s2 of each group
+    sw: np.ndarray  # sum of w per group
+    srw: np.ndarray  # sum of r * w per group
+    sw2: np.ndarray  # sum of w^2 per group
+
+
+def _aggregate(m: Model) -> _Agg:
+    na = len(ACTIONS)
+    size = N_STATES * na
+    key = m.s.astype(np.int64) * na + m.a.astype(np.int64)
+    cnt = np.bincount(key, minlength=size).astype(np.float64)
+    sr = np.bincount(key, weights=m.r, minlength=size)
+    sr2 = np.bincount(key, weights=m.r * m.r, minlength=size)
+    go = m.w > 0
+    k2 = key[go] * N_STATES + m.s2[go].astype(np.int64)
+    u, inv = np.unique(k2, return_inverse=True)
+    w, r = m.w[go], m.r[go]
+    return _Agg(
+        cnt=cnt,
+        sr=sr,
+        sr2=sr2,
+        key=u // N_STATES,
+        s2=u % N_STATES,
+        sw=np.bincount(inv, weights=w),
+        srw=np.bincount(inv, weights=r * w),
+        sw2=np.bincount(inv, weights=w * w),
+    )
+
+
+def _q(ag: _Agg, v: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Mean and standard error of the backed-up value r + w v(s2), per (s, a)."""
+    size = len(ag.cnt)
+    vs = v[ag.s2]
+    sy = ag.sr + np.bincount(ag.key, weights=ag.sw * vs, minlength=size)
+    sy2 = (
+        ag.sr2
+        + 2 * np.bincount(ag.key, weights=ag.srw * vs, minlength=size)
+        + np.bincount(ag.key, weights=ag.sw2 * vs * vs, minlength=size)
+    )
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = sy / ag.cnt
+        var = np.maximum(sy2 / ag.cnt - mean * mean, 0.0)
+        se = np.sqrt(var / ag.cnt)
+    na = len(ACTIONS)
+    return mean.reshape(N_STATES, na), se.reshape(N_STATES, na)
+
+
+def _wide() -> np.ndarray:
+    return np.array([decode(i)["spread"] == 1 for i in range(N_STATES)])
 
 
 def solve(
     m: Model,
     min_n: int = 200,
     t_min: float = 2.0,
-    max_iter: int = 500,
+    max_iter: int = 1000,
     tol: float = 1e-7,
     allowed: tuple[int, ...] = (A_TOUCH, A_INSIDE, A_BEHIND, A_CROSS, A_WAIT),
 ) -> Solution:
@@ -157,46 +211,34 @@ def solve(
 
     Each state starts at B1 (the default action). An action replaces the default only where it
     has at least ``min_n`` samples and its value is lower than the default's by at least ``t_min``
-    standard errors (the standard error of the difference of the two backed-up sample means).
-    States with no data for the default action keep the default and borrow its value from
-    nowhere: they are given the mean one-step value of all default samples (rare states).
+    standard errors (of the difference of the two backed-up sample means, treated as
+    independent). A state with no sample of its default action is given the mean default value.
     """
-    ns, na = N_STATES, len(ACTIONS)
-    key = m.s.astype(np.int64) * na + m.a.astype(np.int64)
-    cnt = np.bincount(key, minlength=ns * na).astype(np.float64)
-    n = cnt.reshape(ns, na)
-    wide = np.array([decode(i)["spread"] == 1 for i in range(ns)])
+    ns = N_STATES
+    ag = _aggregate(m)
+    n = ag.cnt.reshape(ns, len(ACTIONS))
+    wide = _wide()
     dflt = np.where(wide, A_INSIDE, A_TOUCH)
+    rows = np.arange(ns)
     v = np.zeros(ns)
-    q = np.full((ns, na), np.nan)
-    se = np.full((ns, na), np.nan)
     pol = np.full(ns, DEFAULT, dtype=np.int64)
+    q = se = np.full((ns, len(ACTIONS)), np.nan)
     it = 0
     for it in range(1, max_iter + 1):
-        y = _backup(m, v)
-        sy = np.bincount(key, weights=y, minlength=ns * na)
-        sy2 = np.bincount(key, weights=y * y, minlength=ns * na)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            mean = sy / cnt
-            var = np.maximum(sy2 / cnt - mean * mean, 0.0)
-            se_flat = np.sqrt(var / cnt)
-        q = mean.reshape(ns, na)
-        se = se_flat.reshape(ns, na)
-        rows = np.arange(ns)
+        q, se = _q(ag, v)
         qd = q[rows, dflt]
-        fallback = np.nanmean(qd) if np.isfinite(qd).any() else 0.0
+        fallback = float(np.nanmean(qd)) if np.isfinite(qd).any() else 0.0
         qd = np.where(np.isfinite(qd), qd, fallback)
+        sed = np.nan_to_num(se[rows, dflt])
         best = qd.copy()
         choice = np.full(ns, DEFAULT, dtype=np.int64)
-        sed = np.nan_to_num(se[rows, dflt])
         for a in allowed:
             qa = q[:, a]
             ok = (n[:, a] >= min_n) & np.isfinite(qa) & (a != dflt)
             if a == A_INSIDE:
                 ok &= wide
-            gap = qd - qa
             sdiff = np.sqrt(np.nan_to_num(se[:, a]) ** 2 + sed**2)
-            ok &= gap >= t_min * sdiff
+            ok &= (qd - qa) >= t_min * sdiff
             better = ok & (qa < best)
             best = np.where(better, qa, best)
             choice = np.where(better, a, choice)
@@ -207,23 +249,21 @@ def solve(
     return Solution(v=v, q=q, n=n, se=se, policy=pol, iters=it)
 
 
-def evaluate(m: Model, policy: np.ndarray, max_iter: int = 500, tol: float = 1e-7) -> np.ndarray:
+def evaluate(m: Model, policy: np.ndarray, max_iter: int = 1000, tol: float = 1e-7) -> np.ndarray:
     """Model value of a fixed table (DEFAULT entries = B1) by iterating its Bellman equation."""
-    ns, na = N_STATES, len(ACTIONS)
-    wide = np.array([decode(i)["spread"] == 1 for i in range(ns)])
+    ns = N_STATES
+    ag = _aggregate(m)
+    wide = _wide()
     act = np.where(policy == DEFAULT, np.where(wide, A_INSIDE, A_TOUCH), policy)
-    key = m.s.astype(np.int64) * na + m.a.astype(np.int64)
-    cnt = np.bincount(key, minlength=ns * na).astype(np.float64)
+    rows = np.arange(ns)
     v = np.zeros(ns)
     for _ in range(max_iter):
-        y = _backup(m, v)
-        with np.errstate(invalid="ignore", divide="ignore"):
-            q = (np.bincount(key, weights=y, minlength=ns * na) / cnt).reshape(ns, na)
-        nv = q[np.arange(ns), act]
-        fb = np.nanmean(nv) if np.isfinite(nv).any() else 0.0
+        q, _se = _q(ag, v)
+        nv = q[rows, act]
+        fb = float(np.nanmean(nv)) if np.isfinite(nv).any() else 0.0
         nv = np.where(np.isfinite(nv), nv, fb)
-        if float(np.max(np.abs(nv - v))) < tol:
-            v = nv
-            break
+        done = float(np.max(np.abs(nv - v))) < tol
         v = nv
+        if done:
+            break
     return v

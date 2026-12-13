@@ -15,7 +15,7 @@ import pandas as pd
 
 from ustexec.features import FEATURES
 from ustexec.mbo import REPO, load_day
-from ustexec.sim import Policy, next_mid_dir, run
+from ustexec.sim import Policy, mid_series, next_mid_dir, run
 
 NY = ZoneInfo("America/New_York")
 TICK = {
@@ -411,6 +411,7 @@ SETS = {
     "wave1b": WAVE1B,
     "wave2": [],
     "race": [],
+    "mdp": [],
     "wave3": WAVE3,
     "wave4": WAVE4,
 }
@@ -487,6 +488,48 @@ def wave2_policies(root: str) -> list[Policy]:
     return out
 
 
+# Data-driven optimal policy (ustexec.mdp, research/mdp): state parameters per contract, the tables
+# fitted by scripts/mdp_fit.py (runs/mdp/tables, cross-fitted: a day is replayed with the table
+# fitted on the other half of the development days).
+MDP_OTHER = {"ZN": "ZF", "ZF": "ZN"}  # cross-contract input to the state
+MDP_DEPTH = {"ZN": 1000, "ZF": 500}  # far touch lots: about the 40th percentile of the far queue
+
+
+def mdp_kw(root: str) -> dict[str, int]:
+    """State parameters: small = up to about 3.5k DV01, depth threshold, volatility cut."""
+    return {
+        "mdp_split": round(3.5 * 1000 / DV01_USD[root]),
+        "mdp_depth": MDP_DEPTH[root],
+        "mdp_vol": 2,
+    }
+
+
+def mdp_policies(root: str, day: str) -> list[Policy]:
+    import json
+
+    tdir = REPO / "runs" / "mdp" / "tables"
+    folds = json.loads((tdir / "folds.json").read_text())
+    assert day in folds, "mdp tables exist for development days only"
+    kw = mdp_kw(root)
+    out = [
+        Policy("B0", theta=TH, stop_ticks=STOP),
+        Policy("wide_never", **_W),
+        Policy("STRESS_noadv_B0", theta=TH, stop_ticks=STOP, cancel_advances=False),
+        Policy("STRESS_noadv_wide_never", **_W, cancel_advances=False),
+        Policy("XA50_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.5),
+        Policy("XA50_wide_never", **_W, crossadd_credit=0.5),
+    ]
+    for var in ("mdp", "mdpx"):
+        path = tdir / f"{var}_{root}_fold{folds[day]}.npy"
+        tab = tuple(int(x) for x in np.load(path))
+        out += [
+            Policy(var, **_N, table=tab, **kw),
+            Policy(f"STRESS_noadv_{var}", **_N, table=tab, cancel_advances=False, **kw),
+            Policy(f"XA50_{var}", **_N, table=tab, crossadd_credit=0.5, **kw),
+        ]
+    return out
+
+
 PRORATA = {"ZT": 0.6}  # CME: ZT outrights match 40% FIFO / 60% pro rata (verify per period)
 
 
@@ -525,8 +568,12 @@ def one_day(
         "wave2": lambda: wave2_policies(root),
         "race": lambda: RACE,
         "race2": lambda: RACE2,
+        "mdp": lambda: mdp_policies(root, day),
     }.get(policy_set, lambda: SETS[policy_set])()
     pols = [p for p in pool if names is None or p.name in names]
+    cross = None
+    if any(p.table is not None or p.log_states for p in pols) and root in MDP_OTHER:
+        cross = mid_series(load_day(day, f"{MDP_OTHER[root]}.v.0").recs)
     nd = next_mid_dir(d.recs)
     rp = race_probs(day, root, d.recs) if policy_set in ("race", "race2") else None
     orders = run(
@@ -538,6 +585,7 @@ def one_day(
         next_dir=nd,
         race_prob=rp,
         prorata=PRORATA.get(root, 0.0) if use_prorata else 0.0,
+        cross=cross,
     )
     rows = []
     for o in orders:
