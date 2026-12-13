@@ -1,0 +1,229 @@
+"""Discretized state, actions and a Bellman solver for a data-driven optimal small-order policy.
+
+The order is seen from its own side: for a buy, "own" is the bid and "far" the ask, and an
+"adverse" price change is up. Sells are mirrored, so one table serves both sides.
+
+State digits (most significant first), see ``encode``:
+
+- ``size``: 0 = small order (at most ``split`` lots), 1 = larger;
+- ``spread``: 0 = one tick, 1 = two ticks or more;
+- ``imb``: bucket of own / (own + far) real touch queues, edges ``IMB_EDGES``;
+- ``depth``: 0 = far touch queue <= ``depth`` lots, 1 = deeper;
+- ``status``: our order, ``STATUS_NAMES`` (queue position as the share of the level ahead of us);
+- ``vol``: 0 = fewer than ``vol`` mid changes over the last ``VOL_NS``, 1 = at least that many;
+- ``drift``: sign of the adverse mid change over the last ``DRIFT_NS`` (0 down, 1 flat, 2 up);
+- ``cross``: sign of the other contract's adverse mid change over the window
+  (t - ``CROSS_LAG_NS`` - ``CROSS_WIN_NS``, t - ``CROSS_LAG_NS``], i.e. information that has
+  been received at least one millisecond earlier (0 down, 1 flat, 2 up);
+- ``moves``: how many ticks our side's best price has moved against us since arrival (0, 1, 2+).
+
+Actions (``ACTIONS``): rest at the touch, rest one tick inside a wide spread, rest one tick behind
+the touch, cross now (a FAK at the far touch), wait (no order). ``DEFAULT`` (-1) is B1
+(``wide_never``): inside when the spread is wide, else the touch.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+IMB_EDGES = (0.25, 0.5, 0.75, 0.9, 0.95)
+VOL_NS = 5_000_000_000
+DRIFT_NS = 2_000_000_000
+CROSS_LAG_NS = 1_000_000
+CROSS_WIN_NS = 5_000_000
+
+STATUS_NAMES = (
+    "none",  # no order resting
+    "touch_back",  # at the touch, more than half of the level ahead of us
+    "touch_mid",  # at the touch, 10-50% ahead
+    "touch_front",  # at the touch, under 10% ahead
+    "inside",  # alone at a price better than the real best on our side
+    "behind_back",  # behind the touch (deliberately, or the price moved away), > 50% ahead
+    "behind_front",  # behind the touch, <= 50% ahead
+)
+NONE, T_BACK, T_MID, T_FRONT, INSIDE, B_BACK, B_FRONT = range(7)
+
+ACTIONS = ("touch", "inside", "behind", "cross", "wait")
+A_TOUCH, A_INSIDE, A_BEHIND, A_CROSS, A_WAIT = range(5)
+DEFAULT = -1
+
+RADIX = (
+    ("size", 2),
+    ("spread", 2),
+    ("imb", len(IMB_EDGES) + 1),
+    ("depth", 2),
+    ("status", len(STATUS_NAMES)),
+    ("vol", 2),
+    ("drift", 3),
+    ("cross", 3),
+    ("moves", 3),
+)
+N_STATES = int(np.prod([r for _, r in RADIX]))
+
+
+def imb_bucket(own_q: int, far_q: int) -> int:
+    tot = own_q + far_q
+    x = own_q / tot if tot else 0.5
+    for i, e in enumerate(IMB_EDGES):
+        if x < e:
+            return i
+    return len(IMB_EDGES)
+
+
+def sign3(x: float) -> int:
+    return 0 if x < 0 else (2 if x > 0 else 1)
+
+
+def share_bucket(ahead: int, level_q: int, front: float, back: float) -> int:
+    """0 = back (share ahead > back), 1 = middle, 2 = front (share ahead < front)."""
+    s = ahead / level_q if level_q > 0 else 0.0
+    return 0 if s > back else (2 if s < front else 1)
+
+
+def encode(digits: dict[str, int]) -> int:
+    idx = 0
+    for name, r in RADIX:
+        d = digits[name]
+        if not 0 <= d < r:
+            raise ValueError(f"{name}={d} out of range {r}")
+        idx = idx * r + d
+    return idx
+
+
+def decode(idx: int) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for name, r in reversed(RADIX):
+        out[name] = idx % r
+        idx //= r
+    return {name: out[name] for name, _ in RADIX}
+
+
+def default_action(spread_wide: bool) -> int:
+    return A_INSIDE if spread_wide else A_TOUCH
+
+
+def feasible(spread_wide: bool) -> tuple[int, ...]:
+    """Distinct actions in a state (inside a one-tick spread is not possible)."""
+    if spread_wide:
+        return (A_TOUCH, A_INSIDE, A_BEHIND, A_CROSS, A_WAIT)
+    return (A_TOUCH, A_BEHIND, A_CROSS, A_WAIT)
+
+
+# ----- Bellman solver --------------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Model:
+    """Empirical controlled transitions, one row per (state, action) sample.
+
+    A sample is: from state ``s`` under action ``a`` the order collects ``r`` (ticks per lot still
+    to do at ``s``: fills against the mid at ``s``, the mid change on the lots carried on, a time
+    penalty) and carries the share ``w`` of its lots on to state ``s2`` (``w`` = 0: done).
+    """
+
+    s: np.ndarray
+    a: np.ndarray
+    r: np.ndarray
+    w: np.ndarray
+    s2: np.ndarray
+
+
+@dataclass(slots=True)
+class Solution:
+    v: np.ndarray  # value per state (expected cost to completion, ticks per lot, vs the mid now)
+    q: np.ndarray  # (N_STATES, 5) action values, nan where not estimated
+    n: np.ndarray  # (N_STATES, 5) sample counts
+    se: np.ndarray  # (N_STATES, 5) standard error of the one-step backed-up value
+    policy: np.ndarray  # chosen action per state (DEFAULT where the data do not support a change)
+    iters: int
+
+
+def _backup(m: Model, v: np.ndarray) -> np.ndarray:
+    nxt = np.where(m.w > 0, v[m.s2], 0.0)
+    return np.asarray(m.r + m.w * nxt, dtype=np.float64)
+
+
+def solve(
+    m: Model,
+    min_n: int = 200,
+    t_min: float = 2.0,
+    max_iter: int = 500,
+    tol: float = 1e-7,
+    allowed: tuple[int, ...] = (A_TOUCH, A_INSIDE, A_BEHIND, A_CROSS, A_WAIT),
+) -> Solution:
+    """Value iteration on the empirical model.
+
+    Each state starts at B1 (the default action). An action replaces the default only where it
+    has at least ``min_n`` samples and its value is lower than the default's by at least ``t_min``
+    standard errors (the standard error of the difference of the two backed-up sample means).
+    States with no data for the default action keep the default and borrow its value from
+    nowhere: they are given the mean one-step value of all default samples (rare states).
+    """
+    ns, na = N_STATES, len(ACTIONS)
+    key = m.s.astype(np.int64) * na + m.a.astype(np.int64)
+    cnt = np.bincount(key, minlength=ns * na).astype(np.float64)
+    n = cnt.reshape(ns, na)
+    wide = np.array([decode(i)["spread"] == 1 for i in range(ns)])
+    dflt = np.where(wide, A_INSIDE, A_TOUCH)
+    v = np.zeros(ns)
+    q = np.full((ns, na), np.nan)
+    se = np.full((ns, na), np.nan)
+    pol = np.full(ns, DEFAULT, dtype=np.int64)
+    it = 0
+    for it in range(1, max_iter + 1):
+        y = _backup(m, v)
+        sy = np.bincount(key, weights=y, minlength=ns * na)
+        sy2 = np.bincount(key, weights=y * y, minlength=ns * na)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            mean = sy / cnt
+            var = np.maximum(sy2 / cnt - mean * mean, 0.0)
+            se_flat = np.sqrt(var / cnt)
+        q = mean.reshape(ns, na)
+        se = se_flat.reshape(ns, na)
+        rows = np.arange(ns)
+        qd = q[rows, dflt]
+        fallback = np.nanmean(qd) if np.isfinite(qd).any() else 0.0
+        qd = np.where(np.isfinite(qd), qd, fallback)
+        best = qd.copy()
+        choice = np.full(ns, DEFAULT, dtype=np.int64)
+        sed = np.nan_to_num(se[rows, dflt])
+        for a in allowed:
+            qa = q[:, a]
+            ok = (n[:, a] >= min_n) & np.isfinite(qa) & (a != dflt)
+            if a == A_INSIDE:
+                ok &= wide
+            gap = qd - qa
+            sdiff = np.sqrt(np.nan_to_num(se[:, a]) ** 2 + sed**2)
+            ok &= gap >= t_min * sdiff
+            better = ok & (qa < best)
+            best = np.where(better, qa, best)
+            choice = np.where(better, a, choice)
+        dv = float(np.max(np.abs(best - v)))
+        v, pol = best, choice
+        if dv < tol:
+            break
+    return Solution(v=v, q=q, n=n, se=se, policy=pol, iters=it)
+
+
+def evaluate(m: Model, policy: np.ndarray, max_iter: int = 500, tol: float = 1e-7) -> np.ndarray:
+    """Model value of a fixed table (DEFAULT entries = B1) by iterating its Bellman equation."""
+    ns, na = N_STATES, len(ACTIONS)
+    wide = np.array([decode(i)["spread"] == 1 for i in range(ns)])
+    act = np.where(policy == DEFAULT, np.where(wide, A_INSIDE, A_TOUCH), policy)
+    key = m.s.astype(np.int64) * na + m.a.astype(np.int64)
+    cnt = np.bincount(key, minlength=ns * na).astype(np.float64)
+    v = np.zeros(ns)
+    for _ in range(max_iter):
+        y = _backup(m, v)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            q = (np.bincount(key, weights=y, minlength=ns * na) / cnt).reshape(ns, na)
+        nv = q[np.arange(ns), act]
+        fb = np.nanmean(nv) if np.isfinite(nv).any() else 0.0
+        nv = np.where(np.isfinite(nv), nv, fb)
+        if float(np.max(np.abs(nv - v))) < tol:
+            v = nv
+            break
+        v = nv
+    return v

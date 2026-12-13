@@ -16,10 +16,13 @@ Conservative fill rules (AGENTS.md rule 5):
 
 from __future__ import annotations
 
+import heapq
+from bisect import bisect_right
 from dataclasses import dataclass, field
 
 import numpy as np
 
+from ustexec import mdp
 from ustexec.book import F_LAST, Book, Level
 from ustexec.features import Flow, features
 
@@ -98,6 +101,13 @@ class Policy:
     race_mode: str = (
         "replace"  # "replace" the imbalance trigger, "and" (filter it) or "or" (add to it)
     )
+    # Data-driven optimal policy (ustexec.mdp): a lookup from the discretized state to an action.
+    table: tuple[int, ...] | None = None  # action per state index; mdp.DEFAULT (-1) = B1
+    explore: float = 0.0  # DATA COLLECTION: chance of a random non-cross action at a new state
+    log_states: bool = False  # DATA COLLECTION: log every state change and a shadow cross
+    mdp_split: int = 0  # orders larger than this many lots use the size=1 half of the table
+    mdp_depth: int = 1000  # far touch queue (lots) above which the depth digit is 1
+    mdp_vol: int = 2  # mid changes over the last 5 s from which the volatility digit is 1
 
 
 @dataclass(slots=True)
@@ -151,6 +161,13 @@ class VOrder:
     taken: dict[tuple[bool, int], tuple[Level, int]] = field(
         default_factory=dict
     )  # own ledger: (is_bid, px) -> (id(level), qty)
+    own0: int = 0  # our side's best price at arrival (mdp "moves" digit)
+    cur_state: int = -1  # mdp: state at the last decision epoch
+    cur_action: int = -1  # mdp: action chosen at that epoch
+    # mdp log: (ts, state, action, (bid + ask) / tick, rem, cash) at every new state
+    log: list[tuple[int, int, int, int, int, float]] = field(default_factory=list)
+    # shadow crosses: (log index, lots filled, cash, (bid + ask) / tick after, state after, ts)
+    shadow: list[tuple[int, int, float, int, int, int]] = field(default_factory=list)
 
     @property
     def done(self) -> bool:
@@ -178,6 +195,14 @@ class Sim:
     now: int = 0  # current replay time (ns)
     race_now: tuple[float, float] = (0.0, 0.0)  # (resting bid, resting ask) race probabilities now
     last_move_ts: int = 0
+    # mdp state inputs: our mid history and the other contract's (ts_recv, bid + ask) series
+    mid_ts: list[int] = field(default_factory=list)
+    mid_v: list[int] = field(default_factory=list)
+    cross_ts: np.ndarray | None = None
+    cross_v: np.ndarray | None = None
+    shadow_q: list[tuple[int, int, VOrder, int, int]] = field(default_factory=list)
+    shadow_seq: int = 0
+    rng: np.random.Generator = field(default_factory=lambda: np.random.default_rng(0))
 
     # ----- liquidity taking -------------------------------------------------------------------
     def _avail(self, o: VOrder, is_bid: bool, px: int, lvl: Level) -> int:
@@ -467,6 +492,7 @@ class Sim:
         o.mid0 = (bb + ba) / 2 / self.tick
         o.micro0 = (bb * aq + ba * bq) / (aq + bq) / self.tick if aq + bq else o.mid0
         o.x0 = features(self.book, self.flow, o.is_buy, self.now, self.last_move_ts, self.tick)
+        o.own0 = bb if o.is_buy else ba
         o.started = True
 
     def _execute_pending(self, o: VOrder, ts: int) -> None:
@@ -484,6 +510,8 @@ class Sim:
                     o.n_miss += 1
                 if p.limit_far:
                     self._rest_at(o, o.pend_px)
+                elif p.table is not None or p.log_states:
+                    o.cur_state = -1  # missed: the table decides afresh from the new state
                 elif not keep:
                     self._schedule_join(o, ts, 0 if p.fast_rejoin else self.latency_ns)
         elif kind == "sweep":
@@ -523,6 +551,8 @@ class Sim:
         elif ts - o.t_arr >= int(p.horizon_s * 1e9):
             o.timed_out = True
             o.pend_kind, o.pend_t = "sweep", ts + self.latency_ns
+        elif p.table is not None or p.log_states:
+            self._decide_table(o, ts, far_px)
         elif p.switch_s > 0 and not o.switched and ts - o.t_arr >= int(p.switch_s * 1e9):
             o.switched = True  # hand over to B0 mode
             if p.switch_take:  # finish with a limit at the far touch + 1 tick
@@ -614,6 +644,123 @@ class Sim:
                     o.switched = True  # the market is running away: finish like B0
                 self._schedule_join(o, ts, self.latency_ns)
 
+    # ----- data-driven optimal policy (ustexec.mdp) -----------------------------------------
+    def _cross_sign(self, ts: int) -> int:
+        """Sign of the other contract's bid + ask change over the window received >= 1 ms ago."""
+        if self.cross_ts is None or self.cross_v is None or len(self.cross_ts) == 0:
+            return 0
+        t1 = ts - mdp.CROSS_LAG_NS
+        t0 = t1 - mdp.CROSS_WIN_NS
+        i1 = int(np.searchsorted(self.cross_ts, t1, side="right")) - 1
+        i0 = int(np.searchsorted(self.cross_ts, t0, side="right")) - 1
+        if i1 < 0 or i0 < 0:
+            return 0
+        d = int(self.cross_v[i1]) - int(self.cross_v[i0])
+        return (d > 0) - (d < 0)
+
+    def mdp_state(self, o: VOrder, ts: int, status: int | None = None) -> int:
+        """The discretized state (``ustexec.mdp.encode``) of order ``o`` at time ``ts``, causal:
+        our book as of the current event, the other contract's book as of ``ts`` - 1 ms."""
+        p = o.policy
+        bk = self.book
+        bb, ba = bk.best_bid, bk.best_ask
+        buy = o.is_buy
+        own_px, far_px = (bb, ba) if buy else (ba, bb)
+        own_q, far_q = bk.level_qty(buy, own_px), bk.level_qty(not buy, far_px)
+        sgn = 1 if buy else -1  # adverse = up for a buy
+        if status is None:
+            if o.rest_px == 0:
+                status = mdp.NONE
+            elif o.rest_px == own_px:
+                b = mdp.share_bucket(o.ahead_qty, own_q, 0.1, 0.5)
+                status = (mdp.T_BACK, mdp.T_MID, mdp.T_FRONT)[b]
+            elif (o.rest_px > own_px) if buy else (o.rest_px < own_px):
+                status = mdp.INSIDE
+            else:
+                b = mdp.share_bucket(o.ahead_qty, bk.level_qty(buy, o.rest_px), 0.5, 0.5)
+                status = mdp.B_BACK if b == 0 else mdp.B_FRONT
+        n = len(self.mid_ts)
+        nchg = n - bisect_right(self.mid_ts, ts - mdp.VOL_NS)
+        j = bisect_right(self.mid_ts, ts - mdp.DRIFT_NS) - 1
+        now = bb + ba
+        drift = sgn * (now - self.mid_v[j]) if j >= 0 else 0
+        moves = sgn * (own_px - o.own0) // self.tick if o.own0 else 0
+        return mdp.encode(
+            {
+                "size": int(o.total > p.mdp_split),
+                "spread": int(ba - bb >= 2 * self.tick),
+                "imb": mdp.imb_bucket(own_q, far_q),
+                "depth": int(far_q > p.mdp_depth),
+                "status": status,
+                "vol": int(nchg >= p.mdp_vol),
+                "drift": mdp.sign3(drift),
+                "cross": mdp.sign3(sgn * self._cross_sign(ts)),
+                "moves": min(2, max(0, moves)),
+            }
+        )
+
+    def _decide_table(self, o: VOrder, ts: int, far_px: int) -> None:
+        p = o.policy
+        bb, ba = self.book.best_bid, self.book.best_ask
+        wide = ba - bb >= 2 * self.tick
+        s = self.mdp_state(o, ts)
+        if s != o.cur_state:
+            a = p.table[s] if p.table is not None else mdp.DEFAULT
+            if a == mdp.DEFAULT or (a == mdp.A_INSIDE and not wide):
+                a = mdp.default_action(wide)
+            if p.explore > 0 and self.rng.random() < p.explore:
+                opts = [x for x in mdp.feasible(wide) if x != mdp.A_CROSS]
+                a = opts[int(self.rng.integers(len(opts)))]
+            o.cur_state, o.cur_action = s, a
+            if p.log_states:
+                o.log.append((ts, s, a, (bb + ba) // self.tick, o.rem, o.cash))
+                if a != mdp.A_CROSS:  # what crossing now would have done, without doing it
+                    self.shadow_seq += 1
+                    heapq.heappush(
+                        self.shadow_q,
+                        (ts + self.latency_ns, self.shadow_seq, o, len(o.log) - 1, far_px),
+                    )
+        a = o.cur_action
+        step = self.tick if o.is_buy else -self.tick
+        own_px = bb if o.is_buy else ba
+        if a == mdp.A_CROSS:
+            if not (o.rest_px and ((o.rest_px >= far_px) if o.is_buy else (o.rest_px <= far_px))):
+                o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
+        elif a == mdp.A_WAIT:
+            if o.rest_px:
+                o.pend_kind, o.pend_t = "pull", ts + self.latency_ns
+        else:
+            if a == mdp.A_BEHIND:
+                target = own_px - step
+            elif a == mdp.A_INSIDE and wide:
+                target = own_px + step
+            else:
+                target = own_px
+            better = o.rest_px and ((o.rest_px > target) if o.is_buy else (o.rest_px < target))
+            if o.rest_px != target and not (better and a != mdp.A_BEHIND):
+                # touch and inside keep an order already resting at a better price (as B1 does)
+                self._schedule_join(o, ts, self.latency_ns, at=target)
+
+    def _run_shadows(self, ts: int) -> None:
+        """Shadow crosses due by ``ts``: the fill a FAK sent at the epoch would get now."""
+        bk = self.book
+        while self.shadow_q and self.shadow_q[0][0] <= ts:
+            _, _, o, idx, limit = heapq.heappop(self.shadow_q)
+            want = o.log[idx][4]
+            far_bid = not o.is_buy
+            side = bk.bids if far_bid else bk.asks
+            got, cash = 0, 0.0
+            for px in bk.prices(far_bid):
+                if (px > limit) if o.is_buy else (px < limit):
+                    break
+                q = min(want - got, side[px].qty)
+                got += q
+                cash += px / self.tick * q
+                if got >= want:
+                    break
+            s2 = self.mdp_state(o, ts, status=mdp.NONE)
+            o.shadow.append((idx, got, cash, (bk.best_bid + bk.best_ask) // self.tick, s2, ts))
+
     def _cross_now(
         self, o: VOrder, ts: int, imb: float, far_q: int, far_px: int, own_px: int
     ) -> bool:
@@ -673,7 +820,9 @@ class Sim:
     def exec_due(self, ts: int) -> None:
         """Run actions that reach the exchange at or before ``ts``, before that event is applied."""
         self.now = ts
-        nxt = 1 << 62
+        if self.shadow_q:
+            self._run_shadows(ts)
+        nxt = self.shadow_q[0][0] if self.shadow_q else 1 << 62
         for o in self.active:
             if o.pend_kind and o.pend_t <= ts:
                 self._execute_pending(o, ts)
@@ -697,7 +846,7 @@ class Sim:
         if not tob_changed and not self.dirty and ts < self.next_pend:
             return
         self.dirty = False
-        nxt = 1 << 62
+        nxt = self.shadow_q[0][0] if self.shadow_q else 1 << 62
         still: list[VOrder] = []
         for o in self.active:
             if not o.started:
@@ -738,13 +887,20 @@ def run(
     next_dir: np.ndarray | None = None,
     race_prob: tuple[np.ndarray, np.ndarray] | None = None,
     prorata: float = 0.0,
+    cross: tuple[np.ndarray, np.ndarray] | None = None,
+    seed: int = 0,
 ) -> list[VOrder]:
     """Replay one instrument-day. ``arrivals`` = (ts_recv ns, is_buy, contracts), sorted by time.
+
+    ``cross`` = the other contract's (ts_recv, bid + ask) series (``mid_series``), for the mdp
+    state; ``seed`` drives the exploration of data-collection policies.
 
     ``next_dir`` (one value per exchange event) is look-ahead information used only by the
     diagnostic oracle policy; see ``next_mid_dir``.
     """
-    sim = Sim(tick=tick, latency_ns=latency_ns, prorata=prorata)
+    sim = Sim(tick=tick, latency_ns=latency_ns, prorata=prorata, rng=np.random.default_rng(seed))
+    if cross is not None:
+        sim.cross_ts, sim.cross_v = cross
     book = sim.book
     act = recs["action"]
     side = recs["side"]
@@ -759,7 +915,7 @@ def run(
     ev = -1  # index of the current exchange event (F_LAST records)
     at_start = True
     for k in range(len(recs)):
-        if at_start and sim.active and int(ts_a[k]) >= sim.next_pend:
+        if at_start and (sim.active or sim.shadow_q) and int(ts_a[k]) >= sim.next_pend:
             sim.exec_due(int(ts_a[k]))
         at_start = bool(fl[k] & F_LAST)
         a = act[k]
@@ -808,6 +964,9 @@ def run(
         tob = (bb, ba, book.level_qty(True, bb), book.level_qty(False, ba))
         if bb + ba != last_tob[0] + last_tob[1]:
             sim.last_move_ts = ts
+            if bb and ba:
+                sim.mid_ts.append(ts)
+                sim.mid_v.append(bb + ba)
         changed = tob != last_tob
         last_tob = tob
         while nxt < len(pending) and pending[nxt][0] <= ts:
@@ -855,3 +1014,36 @@ def next_mid_dir(recs: np.ndarray) -> np.ndarray:
             nxt = 1 if d > 0 else -1
         out[i] = nxt
     return out
+
+
+def mid_series(recs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(ts_recv, bid + ask) at every exchange event that changes a two-sided mid (cross input)."""
+    book = Book()
+    ts_out: list[int] = []
+    v_out: list[int] = []
+    act, side = recs["action"], recs["side"]
+    oid, px, sz, fl = (
+        recs["order_id"].astype(np.int64),
+        recs["price"],
+        recs["size"].astype(np.int64),
+        recs["flags"],
+    )
+    ts_a = recs["ts_recv"].astype(np.int64)
+    last = 0
+    for k in range(len(recs)):
+        a = act[k]
+        if a == b"A":
+            book.add(int(oid[k]), side[k] == b"B", int(px[k]), int(sz[k]))
+        elif a == b"C":
+            book.remove(int(oid[k]), int(sz[k]))
+        elif a == b"M":
+            book.modify(int(oid[k]), side[k] == b"B", int(px[k]), int(sz[k]))
+        elif a == b"R":
+            book.clear()
+        if fl[k] & F_LAST and book.best_bid and book.best_ask:
+            m = book.best_bid + book.best_ask
+            if m != last:
+                ts_out.append(int(ts_a[k]))
+                v_out.append(m)
+                last = m
+    return np.asarray(ts_out, dtype=np.int64), np.asarray(v_out, dtype=np.int64)
