@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from ustexec.book import F_LAST
-from ustexec.sim import Policy, run
+from ustexec.sim import Policy, k_alloc, run
 
 T = 100  # tick in price units
 DT = np.dtype(
@@ -505,3 +505,124 @@ def test_prorata_small_prints_never_credit_more_than_printed() -> None:
     pol = Policy("pr", theta=1.01, stop_ticks=1e9, horizon_s=1e9)
     (o,) = run(recs(rows), T, [(2_000_000, True, 50)], [pol], 500_000, prorata=0.6)
     assert 0 < o.total - o.rem <= 10
+
+
+def test_k_alloc_split_prorata_leveling_and_residual() -> None:
+    # 40% FIFO (rounded up) = 4 to the first order; pro rata 6 lots on the remaining 6/10/30 -> only
+    # the 30 reaches the 2-lot minimum (3); leveling gives one lot each to the 10 and then the 6;
+    # the last lot goes FIFO.
+    assert k_alloc([(1, 10), (2, 10), (3, 30)], 10) == {1: 6, 2: 1, 3: 3}
+    assert k_alloc([(1, 10), (2, 10), (3, 30)], 10, top=3) == {3: 10}  # TOP takes all first
+    assert k_alloc([(1, 10), (2, 10)], 5, fifo_pct=1.0) == {1: 5}  # pure FIFO
+
+
+ZT_K = Policy("k", theta=1.01, stop_ticks=1e9, improve_wide=True, horizon_s=1e9)
+
+
+def test_k_matching_gives_top_status_to_an_order_that_betters_the_market() -> None:
+    # Spread 1000/1200: we rest 5 lots at 1100 first; a real 10-lot bid joins behind us; a seller
+    # then trades 4 lots at 1100 against it. Under K we hold TOP and get all 4; the split model
+    # gives us only the 40% FIFO part.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "A", 3, 1200, 50),
+        ("N", "N", 0, 0, 0),
+        ("A", "B", 5, 1100, 10),
+        ("F", "B", 5, 1100, 4),
+        ("M", "B", 5, 1100, 6),
+    ]
+    k = run(recs(rows), T, [(2_000_000, True, 5)], [ZT_K], 500_000, kalgo=True)[0]
+    s = run(recs(rows), T, [(2_000_000, True, 5)], [ZT_K], 500_000, prorata=0.6)[0]
+    assert k.rem == 1 and k.src.get("prorata") == 4
+    assert s.rem == 4  # 40% of 4 lots = 1.6 -> one whole lot; the pro-rata share is under a lot
+
+
+def test_k_matching_levels_a_lot_to_a_large_order_behind() -> None:
+    # Queue 1, 1, 20 lots, then our 10. A 5-lot sell: FIFO 2 to the first two orders, pro rata 3
+    # gives the 20-lot order 2 and us 1 (< 2-lot minimum -> 0), leveling gives us the last lot.
+    rows = [
+        ("A", "B", 1, 1000, 1),
+        ("A", "B", 2, 1000, 1),
+        ("A", "B", 4, 1000, 20),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+        ("F", "B", 1, 1000, 1),
+        ("F", "B", 2, 1000, 1),
+        ("F", "B", 4, 1000, 3),
+        ("C", "B", 1, 1000, 1),
+    ]
+    out = recs(rows)
+    out["flags"][6:8] = 0  # the three fills are one match (one exchange event)
+    out["ts_recv"][6:9] = out["ts_recv"][8]
+    pol = Policy("k", theta=1.01, stop_ticks=1e9, horizon_s=1e9)
+    k = run(out, T, [(4_000_000, True, 10)], [pol], 500_000, kalgo=True)[0]
+    s = run(out, T, [(4_000_000, True, 10)], [pol], 500_000, prorata=0.6)[0]
+    assert k.passive_qty == 1 and k.src.get("prorata") == 1
+    assert s.passive_qty == 0  # the split model's fractional credit (0.94 lot) is carried, not paid
+
+
+def test_behind_after_a_recent_move_rests_one_tick_behind_at_arrival_only() -> None:
+    # The mid last moved at 3 ms (the ask appeared); a buy arriving then rests at 900, not 1000.
+    rows = [*BASE, ("N", "N", 0, 0, 0)]
+    pol = Policy("rb", theta=1.01, stop_ticks=1e9, horizon_s=1e9, behind_move_ms=1000.0)
+    o = run(recs(rows), T, [(3_000_000, True, 4)], [pol], 500_000)[0]
+    assert o.rest_px == 900 and o.n_join == 1
+    late = Policy("rb2", theta=1.01, stop_ticks=1e9, horizon_s=1e9, behind_move_ms=0.5)
+    o2 = run(recs([*rows, ("N", "N", 0, 0, 0)]), T, [(4_000_000, True, 4)], [late], 500_000)[0]
+    assert o2.rest_px == 1000  # the move was 1 ms before arrival: join the touch
+
+
+def test_k_conserve_keeps_lots_ahead_that_we_took_from_them() -> None:
+    # Queue: 10 lots ahead of our 10, 50 behind. A 10-lot match that really all went to the order
+    # ahead would, with us in the queue, give it 5, us 1 and the 50-lot order 4: under conservation
+    # the order ahead keeps 5 lots in front of us after its fill is cancelled.
+    rows = [
+        ("A", "B", 9, 1000, 1),  # bettered the market (TOP); cancelled, so no TOP order remains
+        ("A", "B", 1, 1000, 10),
+        ("C", "B", 9, 1000, 1),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("A", "B", 4, 1000, 50),
+        ("F", "B", 1, 1000, 10),
+        ("C", "B", 1, 1000, 10),
+    ]
+    pol = Policy("k", theta=1.01, stop_ticks=1e9, horizon_s=1e9)
+    arr = [(4_000_000, True, 10)]
+    a = run(recs(rows), T, arr, [pol], 500_000, kalgo=True)[0]
+    b = run(recs(rows), T, arr, [pol], 500_000, kalgo=True, k_conserve=True)[0]
+    assert a.passive_qty == 1 and b.passive_qty == 1
+    assert a.ahead_qty == 0 and b.ahead_qty == 5
+
+
+def test_split_fix_does_not_pay_a_whole_lot_for_a_one_lot_print() -> None:
+    # We are first at 1100 (inside a wide spread); a 10-lot bid joins behind; a 1-lot print on it.
+    # The split model once paid us the whole lot as FIFO plus a pro-rata share. Since the
+    # conservation fix on main (2026-12-13) the default pays 0.4 + share, as the pr_fix option does.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "A", 3, 1200, 50),
+        ("N", "N", 0, 0, 0),
+        ("A", "B", 5, 1100, 10),
+        ("F", "B", 5, 1100, 1),
+        ("M", "B", 5, 1100, 9),
+    ]
+    s = run(recs(rows), T, [(2_000_000, True, 5)], [ZT_K], 500_000, prorata=0.6)[0]
+    f = run(recs(rows), T, [(2_000_000, True, 5)], [ZT_K], 500_000, prorata=0.6, pr_fix=True)[0]
+    assert s.passive_qty == 0 and f.passive_qty == 0
+
+
+def test_behind_after_an_adverse_move_only() -> None:
+    # Mid rises at 4 ms (the bid steps up to 1050 with the ask at 1100): adverse for a buy, good
+    # for a sell. With the adverse filter the buy rests one tick behind, the sell joins the touch.
+    rows = [*BASE, ("A", "B", 6, 1050, 5), ("N", "N", 0, 0, 0)]
+    pol = Policy(
+        "rba",
+        theta=1.01,
+        stop_ticks=1e9,
+        horizon_s=1e9,
+        behind_move_ms=1000.0,
+        behind_move_adverse=True,
+    )
+    sell, buy = run(recs(rows), T, [(4_000_000, True, 4), (4_000_000, False, 4)], [pol], 500_000)
+    assert buy.rest_px == 950 and sell.rest_px == 1100
