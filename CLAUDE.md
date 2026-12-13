@@ -32,3 +32,9 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   (microprice = (bid x ask size + ask x bid size)/(bid size + ask size)); arrival mid is secondary
   (`USTEXEC_BENCH=mid`). Test read: B1 wide_never 20.4% [9.1, 29.4] FIFO, ZT 49.7%
   (`research/TEST_RESULT_2026-12-12.md`). Optimal-control research by Fable, Opus x2, Codex in progress.
+- 2026-12-13: VERIFICATION after the owner doubted B1 (`research/VERIFY_2026-12-13.md`). B1 > B0 stands only
+  for small orders (<= ~2.5k DV01) under every fill rule; for >= 10k the sign depends on the lone-quote
+  (crossing-add) fill rule (72% of B1's large-order fills) and on no impact. B1's edge vanishes when parents
+  are informed (side agrees with the next-minute move ~75-80%). Two replay defects that handicapped B0
+  fixed (8b5adef: per-order liquidity ledger, re-join timing). Test-day erratum re-run in `runs/test_fixed`.
+  Do NOT describe B1 as "the optimum" or "confirmed 20%" without these qualifications.
