@@ -34,7 +34,7 @@ out), 40k rows a day, 6 days. Full table: `l3_predictive.csv`.
 | 16 + L3, boosted trees | 0.850 / 0.814 | 1.4%; 0.96 / 0.28%; 0.97 | 0.680 / 0.680 | 0.19 / 0.23 |
 
 - L3 adds at most 0.001-0.003 AUC (boosted trees, which could use interactions, do no better).
-  In the B0 tail (imbalance >= 0.9: `against` 0.92 ZN, 0.89 ZF),
+  In the B0 tail (imbalance at or above the desk's threshold: `against` 0.92 ZN, 0.89 ZF),
   no L3 feature moves `against` by more than 0.05 between terciles, and `perm5` (0.15-0.17) moves by
   at most 0.08 (sweeps); the best tercile of any feature has `perm5` <= 0.21.
 - A move that does not come back is the event that pays for a cross. Its probability never
@@ -49,7 +49,7 @@ B1 from the same state (calibrated world, ZN, 3 days, 750 states per group and s
 | group (one-tick market) | P(against) | P(perm5) | crossing gain, ticks: 1k / 10k DV01 |
 |---|---:|---:|---|
 | any state | 0.51 | 0.08 | -0.47 / -0.50 |
-| imbalance >= 0.90 | 0.91 | 0.16 | -0.11 / -0.34 |
+| imbalance at or above B0's trigger | 0.91 | 0.16 | -0.11 / -0.34 |
 | imbalance >= 0.95 | 0.94 | 0.14 | -0.14 / -0.51 |
 | far touch 1-2 orders, imb >= 0.8 | 0.95 | 0.11 | -0.42 / -0.68 |
 | far touch >= 50% younger than 100 ms, imb >= 0.8 | 0.91 | 0.18 | -0.10 / -0.26 |

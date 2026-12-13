@@ -108,14 +108,14 @@ def test_taken_liquidity_not_reused_by_same_order() -> None:
 
 
 def test_last_lots_rule_crosses_on_absolute_size() -> None:
-    # Imbalance 100/(100+20) = 0.83 < 0.9, but the ask has only 20 lots <= last_lots 25: cross.
+    # Imbalance 100/(100+20) = 0.83 < 0.85, but the ask has only 20 lots <= last_lots 25: cross.
     rows = [
         ("A", "B", 1, 1000, 100),
         ("A", "A", 3, 1100, 20),
         ("N", "N", 0, 0, 0),
         ("N", "N", 0, 0, 0),
     ]
-    pol = Policy("last", theta=0.9, stop_ticks=1e9, include_own=False, last_lots=25)
+    pol = Policy("last", theta=0.85, stop_ticks=1e9, include_own=False, last_lots=25)
     o = run(recs(rows), T, [(2_000_000, True, 5)], [pol], 500_000)[0]
     assert o.rem == 0 and o.passive_qty == 0 and o.cash == 5 * 11.0
 
@@ -190,7 +190,7 @@ def test_slice_does_not_fill_after_it_is_done() -> None:
 def test_confirm_delays_the_cross_until_the_trigger_holds() -> None:
     # Imbalance is 0.95 from the start; with confirm 5 ms the cross waits until 5 ms have passed.
     rows = [("A", "B", 1, 1000, 95), ("A", "A", 3, 1100, 5)] + [("N", "N", 0, 0, 0)] * 8
-    pol = Policy("c", theta=0.9, stop_ticks=1e9, confirm_ms=5.0)
+    pol = Policy("c", theta=0.85, stop_ticks=1e9, confirm_ms=5.0)
     o = run(recs(rows), T, [(2_000_000, True, 2)], [pol], 500_000)[0]
     assert o.rem == 0 and o.t_done >= 2_000_000 + 5_000_000
 

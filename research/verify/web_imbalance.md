@@ -9,7 +9,7 @@ Date: 2026-12-12. Scope: published papers, vendor documents and practitioner sli
 - **The result is consistent with theory and does not contradict practice.** It does contradict one reading of practice, the one where "imbalance is standard, so crossing on it must pay".
 - **The desk head is right about the first half.** Agency futures algos do watch imbalance and microprice, and some cross on it. QB's arrival-price algo Bolt crosses "when the difference [between a weighted mid and the far-side price] is below a calibrated threshold" (QB whitepaper, May 2026). CQG PayUp has an "Imbalance" pay-up mode.
 - **But in execution, imbalance is used mostly to stay patient or pull back, and to time crosses that a schedule, deadline or risk limit already demands.** Every vendor document I found ties crossing to schedule pressure or "unless price will move away". None ties it to a must-complete order with no urgency (Almgren/QB slides; QB FX overview; CQG PayUp).
-- **Large-tick theory predicts B1's result.** When the uncertainty-zone parameter η is well below 1/2, a market order costs α(1/2 − η) against the efficient price (Dayri-Rosenbaum). Almgren's η estimates for Treasury futures are ZT 0.11, ZN 0.14, ZF 0.22, ZB 0.25 and UB 0.39. That puts crossing at about 0.39, 0.36, 0.28, 0.25 and 0.11 tick per trade. In optimal-placement models (Cont-Kukanov), market orders become optimal only when the penalty for falling behind (urgency or adverse drift) is large. A simple break-even calculation gives the replay's ~0.9 threshold when 91-94% of ticks reverse.
+- **Large-tick theory predicts B1's result.** When the uncertainty-zone parameter η is well below 1/2, a market order costs α(1/2 − η) against the efficient price (Dayri-Rosenbaum). Almgren's η estimates for Treasury futures are ZT 0.11, ZN 0.14, ZF 0.22, ZB 0.25 and UB 0.39. That puts crossing at about 0.39, 0.36, 0.28, 0.25 and 0.11 tick per trade. In optimal-placement models (Cont-Kukanov), market orders become optimal only when the penalty for falling behind (urgency or adverse drift) is large. A simple break-even calculation gives a break-even first-move probability of 0.92-0.94 when 91-94% of ticks reverse, close to what the replay found.
 - **No published study shows, with numbers, that imbalance-triggered crossing beats passive re-pegging for an uninformed must-complete order in large-tick futures.** The best-known positive number (Stoikov-Waeber, about 1/3 of a spread saved at 1 ms on cash 5y UST) is measured against always-cross TWAP market orders, not against a passive peg. The authors say adding limit orders "will definitely improve" the result.
 - **Five specific caveats could weaken or flip the replay:**
   1. Unlimited patience: there is no deadline or opportunity-cost charge.
@@ -170,14 +170,14 @@ Date: 2026-12-12. Scope: published papers, vendor documents and practitioner sli
 
 **Answer to Q3:** yes. Every framework above predicts that an uninformed, risk-neutral, patient order in a one-tick-spread, deep-queue, low-η market should mostly rest. Crossing is reserved for deadline, risk or adverse-drift states. In these frameworks imbalance mainly decides when to *leave* a passive queue (cancel or delay), not when to pay the spread. None of the papers studies a cross triggered by "the ask is nearly gone" for an uninformed order. Several limit the control set (Lehalle-Mounjid, CDJ), so they show the *patient* use of imbalance but do not prove crossing is suboptimal.
 
-**Back-of-envelope check of the replay's 0.9 threshold (my derivation, simplified).**
+**Back-of-envelope check of the replay's break-even threshold (my derivation, simplified).**
 - At B0's trigger, let p = P(price ticks up before a fill at the bid) and c = P(an up-tick continues instead of reverting).
 - If B1 waits:
   - No up-tick (probability 1−p): it fills one tick better than crossing.
   - Up-tick that reverts: it usually ends near the old ask, the same as crossing.
   - Up-tick that continues (probability p·c): it pays at least one tick more.
 - So crossing pays roughly when p > 1/(1+c).
-  - With the replay's 91-94% reversal (c = 0.06-0.09), the threshold is p > 0.92-0.94. This reproduces the replay's "~0.9".
+  - With the replay's 91-94% reversal (c = 0.06-0.09), the threshold is p > 0.92-0.94. This is close to what the replay found.
   - With η-implied continuation rates (next table) the threshold is lower: ZT 0.85, ZN 0.82, ZF 0.77, ZB 0.75, UB 0.69.
 - This ignores queue position, multi-tick paths and timing. Use it only as a consistency check.
 
