@@ -69,6 +69,11 @@ class Policy:
     pull_k: float = 0.0  # pull (no cross) when own-side recent traded volume >= pull_k * shown
     pull_wait_ms: float = 100.0  # after a pull, re-join when the mid moves or after this long
     dead_s: float = 0.0  # if nothing filled after dead_s seconds, take the far touch + 1 tick once
+    behind_max_s: float = (
+        0.0  # step up from one tick behind to the touch after this long (0 = never)
+    )
+    short_q_mult: float = 0.0  # wait to join while our side's queue > max(50, short_q_mult * rem)
+    short_q_wait_s: float = 10.0  # ... but join anyway after this long
     switch_moves: int = 0  # after this many adverse moves away from our price, switch to B0 mode
     switch_take: bool = False  # at switch_s, take the far touch + 1 tick instead of showing all
     cancel_advances: bool = True  # STRESS when False: cancels ahead of us do not move us up
@@ -116,6 +121,8 @@ class VOrder:
     pulled_mid: int = 0
     dead_done: bool = False
     n_moves: int = 0  # adverse moves of our side's best price away from our order
+    join_t: int = 0  # time our current child reached the book
+    behind_done: bool = False  # stepped up from behind: do not go behind again
     abs_px: int = 0  # absorb stress: price of the first passive slice fill
     abs_debt: int = 0  # absorb stress: hidden lots still to be absorbed at abs_px
     taken: dict[tuple[bool, int], tuple[Level, int]] = field(
@@ -145,6 +152,7 @@ class Sim:
     dvol: dict[bool, float] = field(default_factory=lambda: {True: 0.0, False: 0.0})
     dvol_t: dict[bool, int] = field(default_factory=lambda: {True: 0, False: 0})
     flow: Flow = field(default_factory=Flow)
+    now: int = 0  # current replay time (ns)
     race_now: tuple[float, float] = (0.0, 0.0)  # (resting bid, resting ask) race probabilities now
     last_move_ts: int = 0
 
@@ -277,6 +285,7 @@ class Sim:
         self._cancel_rest(o)
         lvl = (self.book.bids if o.is_buy else self.book.asks).get(px)
         o.rest_px = px
+        o.join_t = self.now
         o.ahead = dict(lvl.orders) if lvl is not None else {}
         o.ahead_qty = lvl.qty if lvl is not None else 0
         o.n_join += 1
@@ -290,7 +299,14 @@ class Sim:
         px = bk.best_bid if o.is_buy else bk.best_ask
         o.pend_kind, o.pend_t = "join", ts + delay
         o.pend_px, o.pend_ref, o.pend_q = px, 0, bk.level_qty(o.is_buy, px) if px else 0
-        if px and not o.switched and o.policy.behind_imb >= 0 and bk.best_bid and bk.best_ask:
+        if (
+            px
+            and not o.switched
+            and not o.behind_done
+            and o.policy.behind_imb >= 0
+            and bk.best_bid
+            and bk.best_ask
+        ):
             far_q = bk.level_qty(not o.is_buy, bk.best_ask if o.is_buy else bk.best_bid)
             if o.pend_q + far_q and o.pend_q / (o.pend_q + far_q) <= o.policy.behind_imb:
                 o.pend_ref = (
@@ -469,6 +485,22 @@ class Sim:
                 self._schedule_join(o, ts, self.latency_ns)
         elif self._cross_now(o, ts, imb, far_q, far_px, own_px):
             o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
+        elif (
+            p.behind_max_s > 0
+            and o.behind_ref
+            and o.rest_px != own_px
+            and ts - o.join_t >= int(p.behind_max_s * 1e9)
+        ):
+            o.behind_done = True  # waited long enough one tick behind: step up to the touch
+            self._schedule_join(o, ts, self.latency_ns)
+        elif (
+            o.rest_px == 0
+            and not o.pulled_t
+            and p.short_q_mult > 0
+            and own_q > max(50.0, p.short_q_mult * o.rem)
+            and ts - o.t_arr < int(p.short_q_wait_s * 1e9)
+        ):
+            return  # the queue is long: a small order at its back fills only when the level breaks
         elif o.rest_px == 0:
             if o.pulled_t:  # pulled: wait for the mid to move or for pull_wait_ms
                 if bb + ba == o.pulled_mid and ts - o.pulled_t < int(p.pull_wait_ms * 1e6):
@@ -540,6 +572,7 @@ class Sim:
 
     def exec_due(self, ts: int) -> None:
         """Run actions that reach the exchange at or before ``ts``, before that event is applied."""
+        self.now = ts
         nxt = 1 << 62
         for o in self.active:
             if o.pend_kind and o.pend_t <= ts:
@@ -555,6 +588,7 @@ class Sim:
         self.next_pend = nxt
 
     def step(self, ts: int, tob_changed: bool) -> None:
+        self.now = ts
         if not tob_changed and not self.dirty and ts < self.next_pend:
             return
         self.dirty = False

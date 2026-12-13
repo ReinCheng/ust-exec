@@ -231,7 +231,19 @@ SMALL7 = [
     *[Policy(f"never_mv{k}", **_N, switch_moves=k, switch_theta=TH) for k in (1, 2, 3)],
     *[Policy(f"never_mv{k}_take", **_N, switch_moves=k, switch_theta=0.0) for k in (1, 2)],
 ]
+SMALL8 = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("never_cross", **_N),
+    Policy("behind20_never", **_N, behind_imb=0.2),
+    Policy("behind40_never_up30", **_N, behind_imb=0.4, behind_max_s=30.0),
+    Policy("behindall_never_up30", **_N, behind_imb=1.0, behind_max_s=30.0),
+    Policy("behindall_never_up10", **_N, behind_imb=1.0, behind_max_s=10.0),
+    Policy("shortq3_never", **_N, short_q_mult=3.0),
+    Policy("shortq10_never", **_N, short_q_mult=10.0),
+    Policy("behind20", theta=TH, stop_ticks=STOP, behind_imb=0.2),
+]
 SETS = {
+    "small8": SMALL8,
     "small7": SMALL7,
     "small6": SMALL6,
     "large6": LARGE6,
