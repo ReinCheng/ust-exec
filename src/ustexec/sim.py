@@ -69,6 +69,7 @@ class Policy:
     pull_k: float = 0.0  # pull (no cross) when own-side recent traded volume >= pull_k * shown
     pull_wait_ms: float = 100.0  # after a pull, re-join when the mid moves or after this long
     dead_s: float = 0.0  # if nothing filled after dead_s seconds, take the far touch + 1 tick once
+    behind_ticks: int = 1  # how many ticks behind the touch to rest when resting behind
     behind_max_s: float = (
         0.0  # step up from one tick behind to the touch after this long (0 = never)
     )
@@ -122,6 +123,7 @@ class VOrder:
     dead_done: bool = False
     n_moves: int = 0  # adverse moves of our side's best price away from our order
     join_t: int = 0  # time our current child reached the book
+    x0: list[float] = field(default_factory=list)  # arrival-state features (ustexec.features)
     need_slice: bool = False  # a slice finished during this event: plan the next at the event's end
     acc_pr: float = 0.0  # fractional pro-rata credit carried between prints
     acc_hc: float = 0.0  # fractional haircut credit carried between prints
@@ -315,7 +317,8 @@ class Sim:
                 o.pend_ref = (
                     px  # our side is thin: price likely moves our way; wait one tick behind
                 )
-                o.pend_px = px - self.tick if o.is_buy else px + self.tick
+                step = o.policy.behind_ticks * self.tick
+                o.pend_px = px - step if o.is_buy else px + step
 
     def _join(self, o: VOrder) -> None:
         px = o.pend_px
@@ -434,6 +437,7 @@ class Sim:
         o.rem = o.total
         o.mid0 = (bb + ba) / 2 / self.tick
         o.micro0 = (bb * aq + ba * bq) / (aq + bq) / self.tick if aq + bq else o.mid0
+        o.x0 = features(self.book, self.flow, o.is_buy, self.now, self.last_move_ts, self.tick)
         o.started = True
 
     def _execute_pending(self, o: VOrder, ts: int) -> None:

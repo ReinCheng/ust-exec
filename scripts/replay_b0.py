@@ -13,6 +13,7 @@ from zoneinfo import ZoneInfo
 import numpy as np
 import pandas as pd
 
+from ustexec.features import FEATURES
 from ustexec.mbo import REPO, load_day
 from ustexec.sim import Policy, next_mid_dir, run
 
@@ -282,7 +283,24 @@ FINAL_DEV2 = [  # supplementary small-order rules, same arrivals and seed as FIN
         cancel_advances=False,
     ),
 ]
+# Order placement study: where to rest (touch, 1 or 2 ticks behind), when to step up, how much to show.
+# Run at half sizes too, so two-level ladders can be scored as two independent half-size children.
+PLACEMENT = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("touch_never", **_N),
+    Policy("touch_th3", theta=TH + 0.03, stop_ticks=STOP),
+    Policy("b1_never_up10", **_N, behind_imb=1.0, behind_max_s=10.0),
+    Policy("b1_never_up30", **_N, behind_imb=1.0, behind_max_s=30.0),
+    Policy("b1_never_up120", **_N, behind_imb=1.0, behind_max_s=120.0),
+    Policy("b2_never_up30", **_N, behind_imb=1.0, behind_ticks=2, behind_max_s=30.0),
+    Policy("b1_th3_up30", theta=TH + 0.03, stop_ticks=STOP, behind_imb=1.0, behind_max_s=30.0),
+    Policy("thin20_never", **_N, behind_imb=0.2),
+    Policy("thin40_never_up30", **_N, behind_imb=0.4, behind_max_s=30.0),
+    Policy("slice10_never", **_N, slice_frac=0.10),
+    Policy("adapt_never", **_N, adaptive_display=True),
+]
 SETS = {
+    "placement": PLACEMENT,
     "final_dev": FINAL_DEV,
     "final_dev2": FINAL_DEV2,
     "small8": SMALL8,
@@ -444,6 +462,7 @@ def one_day(
                 "stopped": o.stopped,
                 "timed_out": o.timed_out,
                 "dur_s": (o.t_done - o.t_arr) / 1e9,
+                **{f"x0_{n}": v for n, v in zip(FEATURES, o.x0, strict=False)},
             }
         )
     print(f"{day} {symbol}: {len(rows)} orders in {time.time() - t0:.0f}s", flush=True)
