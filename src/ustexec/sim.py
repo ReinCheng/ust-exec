@@ -69,6 +69,7 @@ class Policy:
     pull_k: float = 0.0  # pull (no cross) when own-side recent traded volume >= pull_k * shown
     pull_wait_ms: float = 100.0  # after a pull, re-join when the mid moves or after this long
     dead_s: float = 0.0  # if nothing filled after dead_s seconds, take the far touch + 1 tick once
+    switch_moves: int = 0  # after this many adverse moves away from our price, switch to B0 mode
     switch_take: bool = False  # at switch_s, take the far touch + 1 tick instead of showing all
     cancel_advances: bool = True  # STRESS when False: cancels ahead of us do not move us up
     absorb: bool = False  # STRESS: hidden size must first absorb sell flow at the first slice price
@@ -114,6 +115,7 @@ class VOrder:
     pulled_t: int = 0  # time of the last pull (pull_k)
     pulled_mid: int = 0
     dead_done: bool = False
+    n_moves: int = 0  # adverse moves of our side's best price away from our order
     abs_px: int = 0  # absorb stress: price of the first passive slice fill
     abs_debt: int = 0  # absorb stress: hidden lots still to be absorbed at abs_px
     taken: dict[tuple[bool, int], tuple[Level, int]] = field(
@@ -485,6 +487,9 @@ class Sim:
             ref = o.behind_ref or o.rest_px
             moved_away = (own_px > ref) if o.is_buy else (own_px < ref)
             if moved_away:
+                o.n_moves += 1
+                if p.switch_moves and o.n_moves >= p.switch_moves and not o.switched:
+                    o.switched = True  # the market is running away: finish like B0
                 self._schedule_join(o, ts, self.latency_ns)
 
     def _cross_now(

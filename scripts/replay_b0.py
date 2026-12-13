@@ -225,7 +225,14 @@ LARGE6 = [
     Policy("STRESS_h50_B0", theta=TH, stop_ticks=STOP, fill_haircut=0.5),
     Policy("STRESS_h50_slice10_never", **_N, slice_frac=0.10, fill_haircut=0.5),
 ]
+SMALL7 = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("never_cross", **_N),
+    *[Policy(f"never_mv{k}", **_N, switch_moves=k, switch_theta=TH) for k in (1, 2, 3)],
+    *[Policy(f"never_mv{k}_take", **_N, switch_moves=k, switch_theta=0.0) for k in (1, 2)],
+]
 SETS = {
+    "small7": SMALL7,
     "small6": SMALL6,
     "large6": LARGE6,
     "wave5": WAVE5,
