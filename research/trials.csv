@@ -1554,3 +1554,4 @@ date,id,contract,window,model_or_policy,metric,value,notes
 2026-12-12,EXEC-race-or70,ZT,"dev 17d, 50.0k DV01",or70,cost_bp; saving_pct vs B0; t_day,0.14666; -66.4; -26.16,sim pre-ca6d8c8: race scored in-fold (invalid)
 2026-12-12,EXEC-race-or85,ZT,"dev 17d, 50.0k DV01",or85,cost_bp; saving_pct vs B0; t_day,0.12473; -41.6; -24.63,sim pre-ca6d8c8: race scored in-fold (invalid)
 2026-12-12,EXEC-race-slice10_never,ZT,"dev 17d, 50.0k DV01",slice10_never,cost_bp; saving_pct vs B0; t_day,0.02929; 66.8; 23.96,sim pre-ca6d8c8: race scored in-fold (invalid)
+2026-12-12,EXEC-B1-wide_never-TEST,FIFO4,test 13d seed3 jitter300 1ms,wide_never,primary equal-weight cut vs B0 (95% CI),"20.4% [9.1, 29.4]","pre-registered 6ab3b11; ZT 49.7% [38.6,60.8]; DV01-weighted 15.0%; noxadd -0.2%"

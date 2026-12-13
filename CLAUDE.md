@@ -28,3 +28,7 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   Slice overfill bug fixed in 1f3feeb: ALL slicing results before it are invalid; re-run chain writes
   runs/{wave1b,wave3,wave1fix,race,latency}. Hostile reviews (Codex 6.3 Astra, Fable, Grok) in runs/review1/.
   Cross-validated aggregate (pre-fix) was 32%; must be recomputed.
+- 2026-12-12: BENCHMARK (owner): execution cost is measured against the arrival top-of-book weighted mid
+  (microprice = (bid x ask size + ask x bid size)/(bid size + ask size)); arrival mid is secondary
+  (`USTEXEC_BENCH=mid`). Test read: B1 wide_never 20.4% [9.1, 29.4] FIFO, ZT 49.7%
+  (`research/TEST_RESULT_2026-12-12.md`). Optimal-control research by Fable, Opus x2, Codex in progress.
