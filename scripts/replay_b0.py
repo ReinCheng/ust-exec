@@ -366,7 +366,19 @@ LARGE_HYB = [  # large orders: wide_never, then hand over to B0 after a while; e
         crossadd_credit=0.0,
     ),
 ]
+LARGE_XA50 = [  # half crossing-add credit for everyone (B0 included)
+    Policy("XA50_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.5),
+    Policy("XA50_wide_never", **_W, crossadd_credit=0.5),
+    Policy(
+        "XA50_wide_th5", theta=TH + 0.05, stop_ticks=STOP, improve_wide=True, crossadd_credit=0.5
+    ),
+    Policy(
+        "XA50_wide_th3", theta=TH + 0.03, stop_ticks=STOP, improve_wide=True, crossadd_credit=0.5
+    ),
+    Policy("XA50_touch_th5", theta=TH + 0.05, stop_ticks=STOP, crossadd_credit=0.5),
+]
 SETS = {
+    "large_xa50": LARGE_XA50,
     "large_hyb": LARGE_HYB,
     "race2": RACE2,
     "final_check": FINAL_CHECK,
