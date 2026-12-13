@@ -1,5 +1,6 @@
 """Backtest table for the mdp set: per contract and size, each policy against B0 (or its stress
-twin): mean cost, cut, day-clustered t, p95 cost, median and p95 time to fill.
+twin), and each mdp policy also against B1 (wide_never, same stress): mean cost, cut,
+day-clustered t, p95 cost, median and p95 time to fill.
 
 Usage: mdp_summary.py <runs subfolder> [mid|micro]. Costs in thousandths of a bp of DV01 (mbp).
 """
@@ -19,11 +20,13 @@ from replay_b0 import DV01_USD, TICK_USD
 TARGETS = np.array([1, 2.5, 5, 10, 25, 50])
 
 
-def base_of(pol: str) -> str:
-    for pre in ("STRESS_noadv_", "XA50_"):
-        if pol.startswith(pre):
-            return pre + "B0"
-    return "B0"
+def bases(pol: str) -> list[str]:
+    """B0 under the same stress, and for the mdp policies also B1 (wide_never) under it."""
+    pre = next((p for p in ("STRESS_noadv_", "XA50_") if pol.startswith(p)), "")
+    out = [pre + "B0"]
+    if "mdp" in pol:
+        out.append(pre + "wide_never")
+    return out
 
 
 def main(path: str = "mdp/backtest", bench: str = "micro") -> None:
@@ -42,8 +45,7 @@ def main(path: str = "mdp/backtest", bench: str = "micro") -> None:
     rows = []
     for (root, k), g in d.groupby(["root", "dv01_k"]):
         w = g.pivot_table(index=key, columns="policy", values="cost_bp")
-        for pol in w.columns:
-            base = base_of(pol)
+        for pol, base in [(p, b) for p in w.columns for b in bases(p)]:
             if pol == base or base not in w.columns:
                 continue
             pair = w[[pol, base]].dropna()
@@ -76,8 +78,9 @@ def main(path: str = "mdp/backtest", bench: str = "micro") -> None:
     print(r.round(3).to_string(index=False))
     # equal-weight pooled cut per policy (contracts x sizes), day-clustered
     print("\nPooled (equal weight over contract x size):")
-    for pol in sorted(r.policy.unique()):
-        base = base_of(pol)
+    for pol, base in sorted({(p, b) for p in r.policy.unique() for b in bases(p)}):
+        if pol == base:
+            continue
         cells = []
         for (root, k), g in d.groupby(["root", "dv01_k"]):
             w = g.pivot_table(index=key, columns="policy", values="cost_bp")
@@ -95,7 +98,7 @@ def main(path: str = "mdp/backtest", bench: str = "micro") -> None:
         c = pd.concat(cells).groupby(level=0).mean()
         cut = c["diff"].mean() / c["base"].mean()
         t = c["diff"].mean() / (c["diff"].std(ddof=1) / np.sqrt(len(c)))
-        print(f"  {pol:28s} cut {100 * cut:6.1f}%  t_day {t:5.2f}  days {len(c)}")
+        print(f"  {pol:28s} vs {base:24s} cut {100 * cut:6.1f}%  t_day {t:5.2f}  days {len(c)}")
 
 
 if __name__ == "__main__":
