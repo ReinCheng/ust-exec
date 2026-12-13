@@ -15,3 +15,21 @@ desk's own execution already beats every replayed policy.
 uv sync --locked
 uv run --locked pytest
 ```
+
+## See one order being worked
+
+[`notebooks/order_lifetime.ipynb`](notebooks/order_lifetime.ipynb) replays one parent order on the
+order book under two or three rules and draws what each did with it: the book at every price, the
+weighted mid, each child order where it rests, each cross, each fill, the queue ahead of it, and
+the book as numbers at each moment (a slider steps through them). Orders are drawn at random from
+the development days, or set by hand.
+
+```bash
+uv run --locked jupyter lab notebooks/order_lifetime.ipynb
+```
+
+The code is in `src/ustexec/lifetime.py` (the trace), `src/ustexec/lifeplot.py` (the Plotly
+figures) and `src/ustexec/rules.py` (the named rules and fill worlds). The notebook needs the order
+book data and the desk's parameters, which are not in this repository, and it is kept **without
+outputs**: its figures draw those parameters, so the commit hook refuses a notebook that has any
+(`uv run --locked jupyter nbconvert --clear-output --inplace notebooks/*.ipynb` clears them).

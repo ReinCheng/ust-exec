@@ -18,7 +18,9 @@ from __future__ import annotations
 
 import heapq
 from bisect import bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 
@@ -327,6 +329,15 @@ class VOrder:
     deviated: bool = False  # mdp data collection: this order has made its exploration deviation
     # shadow crosses: (log index, lots filled, cash, (bid + ask) / tick after, state after, ts)
     shadow: list[tuple[int, int, float, int, int, int]] = field(default_factory=list)
+    imb: float = 0.5  # own-side share of the touch seen at the last decision (our size included)
+    adv: float = 0.0  # adverse move of the weighted mid from entry at the last decision, in ticks
+    # Order-lifetime trace (ustexec.lifetime), None = off. Raw rows, read-only for the rule:
+    #   ("start", ts, bid, ask, bid lots, ask lots)
+    #   ("decide", ts, kind, price, due, resting price, bid, ask, bid lots, ask lots, imb, adv,
+    #    n_follow, stopped, timed_out, remaining)
+    #   ("act", ts, kind, price, lots taken, resting price after, lots ahead after, remaining)
+    #   ("fill", ts, price, lots, passive, source, remaining)
+    tr: list[tuple[Any, ...]] | None = None
 
     @property
     def done(self) -> bool:
@@ -365,6 +376,7 @@ class Sim:
     dvol_t: dict[bool, int] = field(default_factory=lambda: {True: 0, False: 0})
     flow: Flow = field(default_factory=Flow)
     now: int = 0  # current replay time (ns)
+    t_rec: int = 0  # order-lifetime trace clock: time of the record or action being processed
     race_now: tuple[float, float] = (0.0, 0.0)  # (resting bid, resting ask) race probabilities now
     last_move_ts: int = 0
     # mdp state inputs: our mid history and the other contract's (ts_recv, bid + ask) series
@@ -511,6 +523,8 @@ class Sim:
         else:
             o.cash += px / self.tick * q
         o.rem -= q
+        if o.tr is not None:
+            o.tr.append(("fill", self.t_rec, px, q, passive, key, o.rem))
         if passive and o.policy.absorb and o.abs_px == 0 and o.disp > 0:
             o.abs_px, o.abs_debt = px, o.rem  # the hidden remainder at the first slice price
         if passive:
@@ -632,6 +646,7 @@ class Sim:
     # ----- feed handlers ----------------------------------------------------------------------
     def on_fill(self, oid: int, is_bid: bool, px: int, size: int, ts: int = 0) -> None:
         """A real resting order (side is_bid) was filled at px."""
+        self.t_rec = ts
         dt = ts - self.dvol_t[is_bid]
         decay = float(np.exp(-dt / self.tau_ns)) if dt > 0 else 1.0
         self.dvol[is_bid] = self.dvol[is_bid] * decay + size
@@ -799,11 +814,13 @@ class Sim:
                     o.need_slice = True
 
     def on_cross_add(
-        self, is_bid: bool, px: int, size: int, oid: int = 0, resid: bool = False
+        self, is_bid: bool, px: int, size: int, oid: int = 0, resid: bool = False, ts: int = 0
     ) -> None:
         """A real order was added (or moved) on side ``is_bid`` at a price that crosses our resting
         order. The real book had nothing in front of it there, so our order is what it trades with.
         ``resid``: the order is the remainder of an aggressor that traded in this exchange event."""
+        if ts:
+            self.t_rec = ts
         for o in self.active:
             if o.rest_px == 0 or o.is_buy == is_bid or o.rem <= 0:
                 continue
@@ -879,6 +896,35 @@ class Sim:
         o.x0 = features(self.book, self.flow, o.is_buy, self.now, self.last_move_ts, self.tick)
         o.own0 = bb if o.is_buy else ba
         o.started = True
+        if o.tr is not None:
+            o.tr.append(("start", self.now, bb, ba, bq, aq))
+
+    def _tr_decide(self, o: VOrder, ts: int) -> None:
+        """Order-lifetime trace: an action was scheduled at ``ts`` (it reaches the book later)."""
+        if o.tr is None:
+            return
+        bk = self.book
+        bb, ba = bk.best_bid, bk.best_ask
+        o.tr.append(
+            (
+                "decide",
+                ts,
+                o.pend_kind,
+                o.pend_px,
+                o.pend_t,
+                o.rest_px,
+                bb,
+                ba,
+                bk.level_qty(True, bb),
+                bk.level_qty(False, ba),
+                o.imb,
+                o.adv,
+                o.n_follow,
+                o.stopped,
+                o.timed_out,
+                o.rem,
+            )
+        )
 
     def _execute_pending(self, o: VOrder, ts: int) -> None:
         kind = o.pend_kind
@@ -886,6 +932,9 @@ class Sim:
         due = min(
             ts, o.pend_t
         )  # the action reached the book at its due time, not at the next event
+        rem0, px0 = o.rem, o.pend_px
+        if o.tr is not None:
+            self.t_rec = due
         if kind == "ioc":
             p = o.policy
             keep = (p.keep_on_miss or p.partial_keep) and o.rest_px != 0
@@ -910,6 +959,11 @@ class Sim:
         elif kind == "pull":
             self._cancel_rest(o)
             o.pulled_t = ts
+        if o.tr is not None:
+            px = px0 if kind in ("ioc", "join") else 0
+            o.tr.append(("act", due, kind, px, rem0 - o.rem, o.rest_px, o.ahead_qty, o.rem))
+            if o.pend_kind:  # the action scheduled the next one (for example a re-join)
+                self._tr_decide(o, due)
 
     def _decide(self, o: VOrder, ts: int) -> None:
         p = o.policy
@@ -931,6 +985,7 @@ class Sim:
             (bb * aq + ba * bq) / (aq + bq) / self.tick if aq + bq else (bb + ba) / 2 / self.tick
         )
         adverse = (micro - o.micro0) if o.is_buy else (o.micro0 - micro)
+        o.imb, o.adv = imb, adverse
         if o.away_t and o.rest_px == own_px:
             o.away_t = 0  # the price came back to our order
         if p.follow_alone:  # alone at a price better than the rest of our side
@@ -1328,6 +1383,8 @@ class Sim:
             )
             if o.rem > 0 and not o.pend_kind:
                 self._decide(o, ts)
+                if o.tr is not None and o.pend_kind:
+                    self._tr_decide(o, ts)
                 if o.pend_kind and o.pend_t <= ts:
                     self._execute_pending(o, ts)
             if o.rem > 0:
@@ -1360,8 +1417,14 @@ def run(
     kalgo: bool = False,
     k_conserve: bool = False,
     pr_fix: bool = False,
+    trace: bool = False,
+    observer: Callable[[Sim, int], bool] | None = None,
 ) -> list[VOrder]:
     """Replay one instrument-day. ``arrivals`` = (ts_recv ns, is_buy, contracts), sorted by time.
+
+    ``trace`` keeps each order's raw lifetime rows in ``VOrder.tr``; ``observer`` is called with
+    (sim, ts) at the end of every exchange event and stops the replay when it returns True. Both
+    only read the replay (``ustexec.lifetime``); results are the same with and without them.
 
     ``cross`` = the other contract's (ts_recv, bid + ask) series (``mid_series``), for the mdp
     state; ``seed`` drives the exploration of data-collection policies.
@@ -1438,7 +1501,12 @@ def run(
                 sim.flow.on("add", is_bid, int(sz_a[k]), int(ts_a[k]))
             if sim.active:
                 sim.on_cross_add(
-                    is_bid, int(px_a[k]), int(sz_a[k]), int(oid_a[k]), int(oid_a[k]) in ev_aggr
+                    is_bid,
+                    int(px_a[k]),
+                    int(sz_a[k]),
+                    int(oid_a[k]),
+                    int(oid_a[k]) in ev_aggr,
+                    int(ts_a[k]),
                 )
         elif a == b"C":
             oid = int(oid_a[k])
@@ -1483,7 +1551,7 @@ def run(
                 kept = loc is not None and loc[1] == new_px and new_sz <= old
                 sim._took_change(oid, new_sz if kept else 0)
             if sim.active and loc is not None and loc[1] != new_px:
-                sim.on_cross_add(side[k] == b"B", new_px, new_sz, oid, oid in ev_aggr)
+                sim.on_cross_add(side[k] == b"B", new_px, new_sz, oid, oid in ev_aggr, int(ts_a[k]))
         elif a == b"R":
             book.clear()
             sim.top_of.clear()
@@ -1512,12 +1580,16 @@ def run(
             t_arr, is_buy, size = pending[nxt]
             for pol in policies:
                 o = VOrder(policy=pol, is_buy=is_buy, total=size, t_arr=t_arr)
+                if trace:
+                    o.tr = []
                 sim.orders.append(o)
                 sim.active.append(o)
             sim.dirty = True
             nxt += 1
         if sim.active:
             sim.step(ts, changed)
+        if observer is not None and observer(sim, ts):
+            break
     return sim.orders
 
 

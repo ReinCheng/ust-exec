@@ -3,14 +3,11 @@
 from __future__ import annotations
 
 import argparse
-import os
 import random
 import time
-import tomllib
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta
-from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -19,21 +16,17 @@ import pandas as pd
 
 from ustexec.features import FEATURES
 from ustexec.mbo import REPO, load_day
+from ustexec.rules import (  # TICK_USD is re-exported for the report scripts
+    DV01_USD,
+    PRORATA,
+    TICK,
+    TICK_USD,  # noqa: F401
+    desk_b0,
+    kappa_table,
+)
 from ustexec.sim import Policy, mid_series, next_mid_dir, run
 
 NY = ZoneInfo("America/New_York")
-TICK = {
-    "ZT": 3_906_250,
-    "ZF": 7_812_500,
-    "ZN": 15_625_000,
-    "TN": 15_625_000,
-    "ZB": 31_250_000,
-    "UB": 31_250_000,
-}
-# Front-contract futures DV01, USD per contract per bp (CTD / conversion factor, median 2026-10-29..12-11,
-# from ust-alpha's basis pipeline). Used to turn DV01 targets into contracts.
-DV01_USD = {"ZT": 36.2, "ZF": 41.0, "ZN": 61.6, "TN": 82.7, "ZB": 127.7, "UB": 162.2}
-TICK_USD = {"ZT": 7.8125, "ZF": 7.8125, "ZN": 15.625, "TN": 15.625, "ZB": 31.25, "UB": 31.25}
 SIZES = {
     "ZT": [5, 50, 250],
     "ZF": [10, 100, 500],
@@ -43,12 +36,8 @@ SIZES = {
     "UB": [10, 50, 200],
 }
 
-# B0's parameters are the desk's and stay private (private/desk_algo.toml, git-ignored).
-# USTEXEC_DESK_ALGO points at the file from another checkout (a worktree has no private/ folder).
-_B0 = tomllib.loads(
-    Path(os.environ.get("USTEXEC_DESK_ALGO") or REPO / "private" / "desk_algo.toml").read_text()
-)["b0"]
-TH, STOP = float(_B0["imbalance_threshold"]), float(_B0["stop_ticks"])
+# B0's parameters are the desk's and stay private (ustexec.rules.desk_b0).
+TH, STOP = desk_b0()
 
 POLICIES = [
     Policy("B0", theta=TH, stop_ticks=STOP),
@@ -429,15 +418,6 @@ BACKOFF = [
 ]
 
 
-def kappa_table(root: str) -> tuple[float, ...]:
-    """Calibrated chance that a lone level breaks, by bin of our share I (scripts/depletion_curve.py):
-    the share of real one-tick states in which the near level cleared first with its last lots executed."""
-    r = pd.read_csv(REPO / "research" / "verify" / "depletion_curve.csv")
-    r = r[r["root"] == root]
-    g = r.assign(w=r["p_exec"].fillna(0) * r["n"]).groupby("bin")[["w", "n"]].sum()
-    return tuple((g["w"] / g["n"]).tolist())
-
-
 def calib_policies(root: str) -> list[Policy]:
     """B0, B1 and candidates under the calibrated lone-quote rule (prefix K_)."""
     k = kappa_table(root)
@@ -712,7 +692,6 @@ def mdp_policies(root: str, day: str) -> list[Policy]:
 # CME: ZT outrights match with the K algorithm, 40% FIFO / 60% pro rata. The default replay uses the
 # split approximation below; --match k uses CME's documented K steps (TOP, FIFO, pro rata with a
 # 2-lot minimum, leveling, residual FIFO), checked against real ZT fills (scripts/zt_alloc_check.py).
-PRORATA = {"ZT": 0.6}
 
 
 def arrivals(

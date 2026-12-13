@@ -2,6 +2,10 @@
 """Pre-commit hook: refuse to commit text that looks like an API key, token, password or a local
 home-directory path (the repo is public; ``/Users/<name>/`` would publish the Mac user name).
 
+A notebook is refused while it holds outputs: its figures and tables can show what must stay
+private (the desk's parameters on a chart, a home path in a traceback). Clear them first:
+``uv run --locked jupyter nbconvert --clear-output --inplace FILE``.
+
 Usage: python3 scripts/scan_secrets.py FILE...   (exit 1 and name the file and line on a hit)
 The value itself is never printed. Add `# secret-scan: ignore` at the end of a line that is a
 known false positive (for example a pattern inside this file).
@@ -9,6 +13,7 @@ known false positive (for example a pattern inside this file).
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -43,11 +48,27 @@ def scan(path: Path) -> list[int]:
     ]
 
 
+def has_outputs(path: Path) -> bool:
+    """True if ``path`` is a notebook with a cell that kept its output or its run number."""
+    if path.suffix != ".ipynb" or not path.is_file():
+        return False
+    try:
+        cells = json.loads(path.read_text()).get("cells", [])
+    except ValueError, OSError:
+        return True  # not readable as a notebook: refuse and let a person look
+    return any(c.get("outputs") or c.get("execution_count") for c in cells)
+
+
 def main(argv: list[str]) -> int:
     bad = [(f, n) for f in argv for n in scan(Path(f))]
     for f, n in bad:
         print(f"possible secret or home path: {f}:{n} (value not shown)")
-    return 1 if bad else 0
+    full = [f for f in argv if has_outputs(Path(f))]
+    for f in full:
+        print(
+            f"notebook with outputs: {f} (clear them: jupyter nbconvert --clear-output --inplace)"
+        )
+    return 1 if bad or full else 0
 
 
 if __name__ == "__main__":

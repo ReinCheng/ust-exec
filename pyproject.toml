@@ -11,10 +11,20 @@ dependencies = [
     "databento>=0.92",
     "scikit-learn>=1.9",
     "matplotlib>=3.10",
+    "plotly>=6",
 ]
 
 [dependency-groups]
-dev = ["pytest>=8", "ruff>=0.12", "mypy>=1.17", "pandas-stubs>=3.1"]
+dev = [
+    "pytest>=8",
+    "ruff>=0.12",
+    "mypy>=1.17",
+    "pandas-stubs>=3.1",
+    "jupyterlab>=4",
+    "ipykernel>=7.4.0",
+    "nbformat>=5.11.1",
+    "nbclient>=0.11.0",
+]
 
 [build-system]
 requires = ["hatchling"]
@@ -30,3 +40,7 @@ extend-exclude = [".claude"]  # fleet tooling copied from ust-alpha, maintained 
 
 [tool.mypy]
 strict = true
+
+[[tool.mypy.overrides]]
+module = ["plotly.*"]  # no type hints shipped
+ignore_missing_imports = true

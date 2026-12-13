@@ -63,3 +63,15 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   joined two times in three. Reading: <= 2.5k B1 (5k break-even in the lower bound on test days); >= 10k
   add the follow step, B1 + follow best estimate, B0 + follow no-regret. Tables: `scripts/world_table.py`.
   Do NOT call B1 + follow "confirmed": it turns on the adverse-only world and has no market impact.
+- 2026-12-13 (owner): asked whether execution should use order-book imbalance at all (answer: drop the
+  imbalance cross for <= 2.5k DV01, break-even to 20% at 5k, undetermined from 10k), then for a notebook
+  that shows each order being worked. Built `notebooks/order_lifetime.ipynb` (random or hand-set order;
+  per rule a timeline of the book, weighted mid, child orders, crosses, fills, queue; a book stepper with
+  a slider), on `src/ustexec/lifetime.py` (trace; refuses non-development days), `lifeplot.py` (Plotly),
+  `rules.py` (named rules and fill worlds, shared with `scripts/replay_b0.py`). Simulator hooks
+  (`run(trace=, observer=)`) only read: results identical on 30,240 orders (four replays, before and after). The notebook is committed
+  WITHOUT outputs (its figures draw the desk's threshold and stop); `scripts/scan_secrets.py` refuses a
+  notebook with outputs. Seen in one traced order, not studied: two joins were queued on the book of the
+  exchange event that came just after their due time (behind lots added in it); if general it is one
+  event of conservatism. Not changed. Still open, owner has not answered: whether to add the follow
+  step to the live A/B plan.
