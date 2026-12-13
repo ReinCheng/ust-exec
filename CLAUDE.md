@@ -75,3 +75,23 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   exchange event that came just after their due time (behind lots added in it); if general it is one
   event of conservatism. Not changed. Still open, owner has not answered: whether to add the follow
   step to the live A/B plan.
+- 2026-12-13 (owner): asked for the conclusions and backtest assumptions to be written up and verified by
+  Codex gpt-6.3-astra, then by Grok and Antigravity too, all at extra-high effort; said "do not cross"
+  is too simple to be the best plan. `research/CONCLUSIONS_2026-12-13.md` (revised) and
+  `research/VERIFY_CODEX_2026-12-13.md` (the three reviews plus Claude's re-runs). THIS SUPERSEDES the
+  readings in the two entries above. Outcome: tables reproduce (0.05 pp); 2,258 fills reconcile to raw
+  data. But: B0 and B1 cost the same on 95% of small orders (B1 +3%, -2%; mean 0.01 tick; B0 4-5 s
+  faster); WITH A DEADLINE THE RANKING REVERSES (B0 - B1 at 1k: -0.019 tick at 10 s, -0.008 at 30 s,
+  ~0 at 60 s, +0.008 at 120 s; `scripts/deadline_check.py`); C1's break-even argument was a maths error
+  (withdrawn); "B0 + follow never worse" false by size (test 5k-10k) and its gains come from the fill
+  model refusing a lone fill then allowing a cross at the same price: FOLLOW STEP NO LONGER RECOMMENDED
+  LIVE (the open question about adding it to the live A/B plan is moot); "nothing beats B1" withdrawn.
+  A repaired B0 (limit cross, fast re-join) gains only 3-5%. Exploratory, dev days, unregistered: B1 then
+  B0's cross after 25% of the time allowed is never worse than the better fixed rule and beats both at
+  60 s (+0.004 tick). Current reading: B1 only for <= 2.5k, patient (>= 2 min), uninformed orders, to be
+  confirmed by the desk's own split test; B0 for urgent orders; 5k and >= 10k undetermined. Record-keeping
+  gaps disclosed (test window grew from 12-04 to 12-11 before the first read; B0's cost on test days seen
+  before B1 was registered). `scripts/scan_secrets.py` now also refuses a line that states a desk
+  parameter. NEXT (needs the owner): how long a small order may take; then build crossing by time left
+  (threshold falls as the deadline nears), pre-register, new data for any test read. Do NOT say "do not
+  cross is the best plan"; do NOT recommend the follow step.

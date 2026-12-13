@@ -8,6 +8,9 @@ crossing a one-tick book costs about half a tick, resting orders are adversely s
 desk's own execution already beats every replayed policy.
 
 - Plan: [`research/PLAN.md`](research/PLAN.md)
+- Where it stands: [`research/CONCLUSIONS_2026-12-13.md`](research/CONCLUSIONS_2026-12-13.md) (claims and
+  assumptions) and [`research/VERIFY_CODEX_2026-12-13.md`](research/VERIFY_CODEX_2026-12-13.md) (three
+  independent reviews of them)
 - Rules for every agent: [`AGENTS.md`](AGENTS.md)
 - Data (read-only, not in this repo): [`configs/data.toml`](configs/data.toml)
 

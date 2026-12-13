@@ -4,6 +4,16 @@ Claude, 2026-12-13. A design for the desk to run. Claude does not place orders o
 systems (`AGENTS.md` rule 1); the desk implements and runs the test, and runs the analysis script
 on its own records.
 
+> **Added after the independent verification (2026-12-13, `VERIFY_CODEX_2026-12-13.md`).**
+> - Use only parent orders that may take two minutes or more. In the replay B1 loses to B0 when
+>   the order has under a minute, so an urgent parent would bias the test against B1 for a known
+>   reason.
+> - Record for each pair the time allowed and the completion time of each half. B1's expected cost
+>   is 4-5 seconds longer on average; the desk should see that next to the saving.
+> - The expected saving is about 0.01 tick an order and comes from about one order in a hundred,
+>   so the pair counts in section 4 are a minimum, not a comfortable number.
+> - The follow step is not part of this plan.
+
 ## 1. Why a live test, and what it decides
 
 **What the replay says.** For small orders, B1 is cheaper than B0 by about 0.009-0.017 tick per

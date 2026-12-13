@@ -57,6 +57,9 @@ history needs a Databento quote and the owner's approval.
 **Sample split (fixed before any model is fitted).**
 - MBO development: 2026-10-29..11-21 (about 17 sessions).
 - MBO test: 2026-11-23..12-04 (about 9 sessions), read once per pre-registered model.
+  (Note added 2026-12-13: data to 12-11 arrived on 12-12 and the five new sessions were added to the
+  test set before the first registered read; the reads used 13 sessions. See
+  `VERIFY_CODEX_2026-12-13.md`, section 4.7.)
 - L1 models: develop on 2025-12..2026-08 and test on 2026-09..12. The MBO test days lie inside that
   L1 test window.
 
