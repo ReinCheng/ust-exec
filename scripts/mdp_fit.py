@@ -46,6 +46,7 @@ def model(d: pd.DataFrame) -> mdp.Model:
         r=(d["r"] + LAMBDA * d["dt_s"]).to_numpy(np.float64),
         w=d["w"].to_numpy(np.float64),
         s2=d["s2"].to_numpy(np.int64),
+        c=d["t_arr"].to_numpy(np.int64),  # orders arriving together share one market path
     )
 
 

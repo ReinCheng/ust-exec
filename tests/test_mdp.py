@@ -142,3 +142,19 @@ def test_value_iteration_chains_states() -> None:
     assert sol.policy[s1] == mdp.A_CROSS and abs(sol.v[0] - 0.6) < 1e-9
     v_b1 = mdp.evaluate(m, np.full(mdp.N_STATES, mdp.DEFAULT))
     assert abs(v_b1[0] - 1.1) < 1e-9
+
+
+def test_design_effect_of_duplicated_samples_is_two() -> None:
+    rng = np.random.default_rng(2)
+    r = np.repeat(rng.normal(0, 1, 500), 2)  # every cluster holds two identical samples
+    n = len(r)
+    m = mdp.Model(
+        s=np.zeros(n, dtype=np.int64),
+        a=np.full(n, mdp.A_TOUCH),
+        r=r,
+        w=np.zeros(n),
+        s2=np.zeros(n, dtype=np.int64),
+        c=np.repeat(np.arange(500), 2),
+    )
+    d = mdp.design_effect(m, np.zeros(mdp.N_STATES))
+    assert abs(d[0, mdp.A_TOUCH] - 2.0) < 1e-9 and d[0, mdp.A_CROSS] == 1.0

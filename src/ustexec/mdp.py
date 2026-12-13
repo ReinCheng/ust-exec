@@ -128,6 +128,7 @@ class Model:
     r: np.ndarray
     w: np.ndarray
     s2: np.ndarray
+    c: np.ndarray | None = None  # cluster of each sample (orders sharing a market path)
 
 
 @dataclass(slots=True)
@@ -213,7 +214,48 @@ def solve(
     has at least ``min_n`` samples and its value is lower than the default's by at least ``t_min``
     standard errors (of the difference of the two backed-up sample means, treated as
     independent). A state with no sample of its default action is given the mean default value.
+
+    With clusters (``m.c``), the standard errors are cluster-robust: a first pass gives the
+    values, the design effect (clustered / naive variance, at least 1) of every (state, action)
+    is measured at those values, and a second pass uses the inflated standard errors.
     """
+    if m.c is None:
+        return _solve(m, None, min_n, t_min, max_iter, tol, allowed)
+    first = _solve(m, None, min_n, t_min, max_iter, tol, allowed)
+    deff = design_effect(m, first.v)
+    return _solve(m, deff, min_n, t_min, max_iter, tol, allowed)
+
+
+def design_effect(m: Model, v: np.ndarray) -> np.ndarray:
+    """(N_STATES, n_actions) ratio of the cluster-robust to the naive variance of each mean."""
+    assert m.c is not None
+    na = len(ACTIONS)
+    size = N_STATES * na
+    key = m.s.astype(np.int64) * na + m.a.astype(np.int64)
+    y = m.r + np.where(m.w > 0, m.w * v[m.s2], 0.0)
+    cnt = np.bincount(key, minlength=size).astype(np.float64)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.bincount(key, weights=y, minlength=size) / cnt
+    e = y - mean[key]
+    naive = np.bincount(key, weights=e * e, minlength=size)
+    _, cid = np.unique(m.c, return_inverse=True)
+    g, ginv = np.unique(key * (int(cid.max()) + 1) + cid, return_inverse=True)
+    gsum = np.bincount(ginv, weights=e)
+    clus = np.bincount(g // (int(cid.max()) + 1), weights=gsum * gsum, minlength=size)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        d = np.where(naive > 0, clus / naive, 1.0)
+    return np.maximum(np.nan_to_num(d, nan=1.0), 1.0).reshape(N_STATES, na)
+
+
+def _solve(
+    m: Model,
+    deff: np.ndarray | None,
+    min_n: int,
+    t_min: float,
+    max_iter: int,
+    tol: float,
+    allowed: tuple[int, ...],
+) -> Solution:
     ns = N_STATES
     ag = _aggregate(m)
     n = ag.cnt.reshape(ns, len(ACTIONS))
@@ -226,6 +268,8 @@ def solve(
     it = 0
     for it in range(1, max_iter + 1):
         q, se = _q(ag, v)
+        if deff is not None:
+            se = se * np.sqrt(deff)
         qd = q[rows, dflt]
         fallback = float(np.nanmean(qd)) if np.isfinite(qd).any() else 0.0
         qd = np.where(np.isfinite(qd), qd, fallback)

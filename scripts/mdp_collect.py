@@ -7,7 +7,7 @@ change is a decision epoch; at each epoch the replay also sends a shadow cross (
 touch, after latency, that does not change the order) so the cost of crossing is known everywhere.
 
 Output (runs/mdp/samples/<root>_<day>.parquet, not committed): one row per sample
-(s, a, r, w, s2, dt_s): from state s under action a, r = ticks per lot still to do (fills against
+(s, a, r, w, s2, dt_s, t_arr): from state s under action a, r = ticks per lot still to do (fills against
 the mid at s, plus the mid change on the share w carried on), w = share carried on to s2.
 """
 
@@ -35,8 +35,9 @@ def lots(root: str) -> list[int]:
     return [max(1, round(k * 1000 / DV01_USD[root])) for k in SIZES_K]
 
 
-def samples(o: VOrder) -> list[tuple[int, int, float, float, int, float]]:
-    """(s, a, r, w, s2, dt_s) from one finished order's log and shadow crosses."""
+def samples(o: VOrder) -> list[tuple[int, int, float, float, int, float, int]]:
+    """(s, a, r, w, s2, dt_s, t_arr) from one finished order's log and shadow crosses.
+    ``t_arr`` (arrival time) is the cluster: orders arriving together share the market path."""
     if not o.log or o.rem > 0:
         return []
     sgn = 1.0 if o.is_buy else -1.0
@@ -53,7 +54,7 @@ def samples(o: VOrder) -> list[tuple[int, int, float, float, int, float]]:
         q = rem - rem1
         w = rem1 / rem
         r = sgn * (cash1 - cash - q * mid) / rem + w * sgn * (m21 / 2.0 - mid)
-        out.append((s, a, r, w, s1, (ts1 - ts) / 1e9))
+        out.append((s, a, r, w, s1, (ts1 - ts) / 1e9, o.t_arr))
     for idx, got, cash, m2a, s2, ts2 in o.shadow:
         ts, s, _, m2, rem, _ = lg[idx]
         if rem <= 0:
@@ -63,7 +64,7 @@ def samples(o: VOrder) -> list[tuple[int, int, float, float, int, float]]:
         f = got / rem
         # the fill: cash is for 'got' lots at the far prices it reached
         r = sgn * (cash - got * mid) / rem + (1 - f) * sgn * (m2a / 2.0 - mid)
-        out.append((s, mdp.A_CROSS, r, 1 - f, s2, (ts2 - ts) / 1e9))
+        out.append((s, mdp.A_CROSS, r, 1 - f, s2, (ts2 - ts) / 1e9, o.t_arr))
     return out
 
 
@@ -84,7 +85,7 @@ def one(args: tuple[str, str, float, int]) -> str:
     rows = []
     for o in orders:
         rows.extend(samples(o))
-    df = pd.DataFrame(rows, columns=["s", "a", "r", "w", "s2", "dt_s"])
+    df = pd.DataFrame(rows, columns=["s", "a", "r", "w", "s2", "dt_s", "t_arr"])
     df["s"] = df["s"].astype(np.int32)
     df["s2"] = df["s2"].astype(np.int32)
     df["a"] = df["a"].astype(np.int8)
