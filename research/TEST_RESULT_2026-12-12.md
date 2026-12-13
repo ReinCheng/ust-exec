@@ -75,3 +75,64 @@ wide_never UB    0.716  1.500   20.418  101.673  0.000   0.0
            ZT    1.179  1.500   20.942  106.043  0.001   0.0
 orders per policy: {'B0': 65520, 'STRESS_h50_B0': 65520, 'STRESS_h50_wide_never': 65520, 'STRESS_noadv_B0': 65520, 'STRESS_noadv_wide_never': 65520, 'STRESS_noxadd_B0': 65520, 'STRESS_noxadd_wide_never': 65520, 'XA50_B0': 65520, 'XA50_wide_never': 65520, 'touch_never': 65520, 'wide_never': 65520}
 ```
+
+## Erratum, 2026-12-13: re-run with two replay defects fixed
+
+- **What changed.** An audit (`research/VERIFY_2026-12-13.md`, section 6) found two replay defects
+  that handicapped B0's crossing path. Both are fixed in commit 8b5adef:
+  - the ledger of taken liquidity is now kept per real order;
+  - a re-join after a cross is timed from the cross.
+- **What did not change.** The frozen comparison was re-run on the same 13 test days with the same
+  arrivals (seed 3). No policy, parameter, contract, size or day was changed.
+
+| | Original read | Corrected simulator |
+|---|---|---|
+| Primary (FIFO 4 × 6 cells, equal weight) | 20.4% [9.1, 29.4] | **19.2% [7.0, 28.3]** |
+| ZT (pro-rata model) | 49.7% [38.6, 60.8] | 48.7% [37.3, 59.9] |
+| No lone-quote (crossing-add) credit, FIFO | −0.2% | −2.2% |
+| Half lone-quote credit, FIFO | 16.7% | 15.3% |
+
+**Corrected read by order size** (FIFO mean cut of B1 against B0 under the same fill rule):
+
+| Lone-quote credit | 1k | 2.5k | 5k | 10k | 25k | 50k |
+|---|---:|---:|---:|---:|---:|---:|
+| Full (replay base) | 30.9% | 25.1% | 19.6% | 15.9% | 12.8% | 11.0% |
+| Half | 30.2% | 23.3% | 17.1% | 11.6% | 5.8% | 3.6% |
+| None | 22.2% | 11.9% | 2.4% | −6.4% | −17.0% | −26.5% |
+
+**Reading.**
+- B1 beats B0 for small orders (up to about 2.5k DV01) under every fill rule.
+- From 10k DV01 up, the sign depends on the lone-quote fill rule, which cannot be validated from
+  this data. The replay does not rank the two policies there.
+
+Corrected output:
+
+```
+test_fixed: wide_never vs B0, 13 days
+PRIMARY (FIFO 24 cells, equal weight): 19.2%  95% CI [7.0, 28.3]
+ZT (pro-rata model): 48.7%  95% CI [37.3 59.9]
+By cell (% cut):
+dv01_k  1.0   2.5   5.0   10.0  25.0  50.0
+root                                      
+UB      22.7  18.7  15.2  12.3   9.5   8.9
+ZB      39.8  32.1  24.6  17.1  11.8   9.7
+ZF      37.6  29.1  22.6  15.7  16.1  14.1
+ZN      23.3  20.4  15.8  18.3  13.6  11.5
+ZT      69.1  61.4  54.5  46.3  33.4  27.4
+Day-clustered t by cell:
+dv01_k  1.0   2.5   5.0   10.0  25.0  50.0
+root                                      
+UB       1.6   1.4   1.3   1.3   1.4   1.2
+ZB       2.2   2.0   1.8   1.2   1.5   2.0
+ZF       2.9   2.6   2.2   1.7   2.9   3.5
+ZN       1.1   1.2   1.0   1.3   1.3   1.4
+ZT       6.9   6.9   6.7   5.8   5.3   6.0
+STRESS_noxadd: FIFO cut -2.2%
+XA50: FIFO cut 15.3%
+FIFO mean cut vs twin B0 (%), by size, corrected simulator, test days:
+dv01_k                    1.0   2.5   5.0   10.0  25.0  50.0
+policy                                                      
+STRESS_noxadd_wide_never  22.2  11.9   2.4  -6.4 -17.0 -26.5
+XA50_wide_never           30.2  23.3  17.1  11.6   5.8   3.6
+wide_never                30.9  25.1  19.6  15.9  12.8  11.0
+```
