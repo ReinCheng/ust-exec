@@ -2,11 +2,12 @@
 
     uv run --locked python scripts/beat_b1.py <runs subfolder> <candidate name> [--base-dir DIR]
 
-The candidate must have been replayed in the four fill-rule worlds (replay_b0.worlds):
-K_<name> (calibrated lone-quote fills, PRIMARY), <name> (full credit), STRESS_noxadd_<name>
-(no credit), STRESS_noadv_<name>. The references (B0 and wide_never in the same worlds) come from
-the base run (runs/base, or USTEXEC_BASE_DIR / --base-dir) and are paired order by order
-(same day, arrival time, side and size), so the candidate run must use the same arrivals:
+The candidate must have been replayed in the fill-rule worlds of replay_b0.worlds (WORLDS there):
+RK_<name> (PRIMARY: aggressor residuals certain, passive adds by the calibrated curve), R0_<name>
+(residuals only: lower bound for resting), <name> (full credit: upper bound), STRESS_noadv_<name>;
+K_ and STRESS_noxadd_ are printed for information. The references (B0 and wide_never in the same
+worlds) come from the base run (runs/base2, or USTEXEC_BASE_DIR / --base-dir) and are paired order
+by order (same day, arrival time, side and size), so the candidate run must use the same arrivals:
 --seed 2 --jitter-s 300 and sizes from --dv01-k 1 2.5 5 10 25 50 (any subset of days and sizes).
 
 Cost is against the arrival weighted mid, in thousandths of a basis point (mbp). "Saving" is
@@ -15,7 +16,7 @@ B1's cost minus the candidate's (positive = the candidate is cheaper).
 PASS needs all of:
   1. primary world, FIFO contracts (ZN, ZF, ZB, UB), equal weight over contract x size cells:
      mean saving > 0 with the 95% day-bootstrap interval above 0;
-  2. the same mean saving is not negative in the full-credit and no-credit worlds, and not
+  2. the same mean saving is not negative in the lower-bound and upper-bound worlds, and not
      negative under the no-advance stress;
   3. both halves of the days (earlier, later) have a positive primary saving;
   4. no cell is clearly worse than B1 (day-clustered t < -2) in the primary world;
@@ -36,7 +37,7 @@ import pandas as pd
 from ustexec.mbo import REPO
 
 sys.path.insert(0, str(REPO / "scripts"))
-from replay_b0 import DV01_USD, TICK_USD, WORLDS
+from replay_b0 import DV01_USD, REQUIRED, TICK_USD, WORLDS
 
 ROOTS = ["ZT", "ZF", "ZN", "ZB", "UB"]
 FIFO = ["ZN", "ZF", "ZB", "UB"]
@@ -126,9 +127,10 @@ def main() -> None:
     ap.add_argument("folder", help="subfolder of runs/ with the candidate's *_<ROOT>.parquet files")
     ap.add_argument("name", help="candidate name without a world prefix")
     ap.add_argument(
-        "--base-dir", default=os.environ.get("USTEXEC_BASE_DIR") or str(REPO / "runs" / "base")
+        "--base-dir", default=os.environ.get("USTEXEC_BASE_DIR") or str(REPO / "runs" / "base2")
     )
     ap.add_argument("--allow-test", action="store_true")
+    ap.add_argument("--primary", default="RK_", choices=sorted(WORLDS), help="primary world prefix")
     ap.add_argument(
         "--roots",
         nargs="+",
@@ -147,7 +149,7 @@ def main() -> None:
         raise SystemExit("this file has test days; development days only")
     pd.set_option("display.width", 220)
     # A candidate run may repeat a reference; it must then match the base run exactly.
-    for ref in (f"K_{B1}", B1):
+    for ref in (f"{a.primary}{B1}", B1):
         if ref in set(cand.policy):
             j = paired(cand, base, ref, ref)
             print(
@@ -163,8 +165,9 @@ def main() -> None:
             fails.append(f"negative in world {pre} ({v:+.3f})")
     for pre, label in WORLDS.items():
         pol = f"{pre}{a.name}"
-        if pol not in set(cand.policy):
-            fails.append(f"world missing: {pol}")
+        if pol not in set(cand.policy) or f"{pre}{B1}" not in set(base.policy):
+            if pre == a.primary or pre in REQUIRED:
+                fails.append(f"world missing: {pol}")
             continue
         j = paired(cand, base, pol, f"{pre}{B1}")
         j0 = paired(cand, base, pol, f"{pre}B0")
@@ -179,16 +182,18 @@ def main() -> None:
         cnd = float(
             j[j.root.isin(main_roots)].groupby(["root", "dv01_k"])["cost_mbp"].mean().mean()
         )
-        print(f"\n[{pre or 'full'}] {label}: {j.day.nunique()} days, {len(j)} paired orders")
+        print(
+            f"\n[{pre or 'full'}]{' PRIMARY' if pre == a.primary else ''} {label}: {j.day.nunique()} days, {len(j)} paired orders"
+        )
         print(
             f"  FIFO mean cost (mbp): B0 {b0:.2f}  B1 {b1:.2f}  candidate {cnd:.2f}"
             f"  | cut vs B0: B1 {100 * (1 - b1 / b0):.1f}%  candidate {100 * (1 - cnd / b0):.1f}%"
         )
         print(f"  saving vs B1 (mbp): primary contracts {fifo:+.3f}   ZT {zt:+.3f}")
-        if pre != "K_" and fifo < 0:
+        if pre in REQUIRED and fifo < 0:
             fails.append(f"negative in world {pre or 'full'} ({fifo:+.3f})")
-    if "K_" in res:
-        j = res["K_"]
+    if a.primary in res:
+        j = res[a.primary]
         lo, hi = boot(j, main_roots)
         days = sorted(j.day.unique())
         h1, h2 = (

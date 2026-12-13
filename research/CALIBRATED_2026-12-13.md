@@ -70,23 +70,77 @@ FIFO contracts together (ratio of mean costs), B1 and the simple variants:
 
 For comparison, B1 under full credit on the same days: 30.9 / 26.2 / 21.9 / 18.4 / 15.8 / 11.2.
 
-## 4. Reading
+## 4. Reading (corrected the same day, see section 6)
 
-- Up to about 10k DV01 the calibrated rule agrees with full credit: B1 is clearly cheaper than B0
-  in every contract. This is no longer sensitive to the lone-quote assumption.
-- At 25k the edge is small (5%; ZF negative). At 50k B1 is worse than B0 (-6%), and no simple
-  variant beats B0 there: neither rule is built for size.
-- So the open question is now specific: a size-aware rule for 25k-50k. Five studies started today
-  against a common scorecard (`scripts/beat_b1.py`): cross-market signals, large orders,
-  order-level signals, cost anatomy and endgame, ZT's matching rule.
+- The first version of this note said the result up to 10k DV01 was "no longer sensitive to the
+  lone-quote assumption". That was too strong: it compared the calibrated rule with full credit
+  only. With no credit for passive adds (section 6) B1 leads clearly only up to 5k.
+- At 25k the calibrated edge is small; at 50k B1 is worse than B0 under the calibrated rule and
+  no simple variant beats B0 there: neither rule is built for size.
 
 ## 5. Limits
 
-- The curve is unconditional. In the replay we know history's level did clear, which is evidence
-  of pressure, so the true chance is probably higher than kappa: the rule leans against patience.
 - I is the only state variable. At equal share, levels with few lots clear less often than levels
-  with many (ZN, share 10-15%: 0.57 for five lots or fewer, 0.88 above 80), so the table averages
-  over book depth.
+  with many (ZN, share 10-15%: 0.57 for five lots or fewer, 0.88 above 80), and single-order levels
+  with a large share are rare in the data (ZN: 26 observations at 50-55%), so the curve is an
+  extrapolation for an order that dominates the top of book.
 - The rule changes how often lone quotes fill, not the price path after our order holds a level;
   market impact beyond that is still not modelled.
-- ZT's 60/40 allocation is still unverified against CME documents (one of the five studies).
+- ZT's 60/40 allocation is still unverified against CME documents.
+
+## 6. Independent review and the revised worlds
+
+A hostile review by Codex (GPT-6.3 Astra, high effort; `runs/calib_review/codex_astra.md`, not
+committed) found the first rule unfit to rank the two rules for large orders. The points acted on:
+
+1. **Aggressor residuals are not uncertain.** When the order that arrives at our price is the
+   unfilled remainder of an aggressor that traded in the same exchange event (the feed's trade
+   record carries the aggressor's order id), it was sent as marketable down to our price; under
+   unchanged instructions it trades with us. The first rule rejected these at random.
+   `Policy.resid_sure` now credits them in full.
+2. **The draw could be gamed** by showing little size or by cancelling and re-joining. With
+   `resid_sure` the draw is made once per parent and price, with
+   I = remaining parent size / (remaining + nearest far size beyond our price).
+3. **Double use of liquidity.** A crossing offer that filled us stayed available for a later sweep
+   by the same parent. It is now debited in the per-order ledger (`Sim._take_order`).
+4. **ZT, small prints.** The FIFO part of a print was rounded up to the whole print for one-lot
+   prints while the pro-rata part accumulated on top; it is now carried in fractions and the credit
+   is capped at the print. ZT costs rise by 0.3 (B0) and 0.7 (B1) thousandths of a bp.
+
+Not acted on, and stated as limits: the curve remains an observational proxy (the reviewer's
+"wrong counterfactual"), fitted on the same 17 days it is used on; clearing events are labelled
+executed when any fill occurs in the event; samples are weighted by book activity.
+
+Worlds from now on (`replay_b0.WORLDS`; references in `runs/base2`):
+
+| world | lone-quote fills credited | role |
+|---|---|---|
+| R0 | aggressor residuals only | lower bound for resting |
+| RK | residuals, plus passive adds by the curve (one draw per parent and price) | central |
+| full | everything | upper bound for resting |
+
+B1 against B0, percentage cut, development days, FIFO contracts (ratio of mean costs):
+
+| world | 1k | 2.5k | 5k | 10k | 25k | 50k |
+|---|---:|---:|---:|---:|---:|---:|
+| R0 (lower bound) | 26.3 | 17.5 | 8.2 | -1.9 | -12.0 | -21.9 |
+| RK (central) | 30.6 | 25.6 | 20.1 | 13.9 | 7.3 | -4.5 |
+| full (upper bound) | 30.9 | 26.2 | 21.9 | 18.4 | 15.8 | 11.2 |
+
+ZT (60% pro rata, corrected small prints): R0 50.4 / 31.9 / 14.7 / -4.9 / -21.3 / -32.4;
+RK 60.9 / 52.5 / 41.1 / 24.0 / 6.6 / -2.3; full 63.2 / 55.1 / 48.3 / 39.3 / 25.4 / 20.6.
+
+By contract, R0: ZN 39.8 / 29.3 / 17.6 / 5.3 / -7.6 / -16.7; ZF 19.0 / 5.7 / -3.4 / -9.5 / -18.8 /
+-27.3; ZB 32.0 / 26.9 / 17.7 / 3.7 / -8.4 / -19.4; UB 21.1 / 16.0 / 9.4 / 0.1 / -7.3 / -19.4.
+
+What this settles and what it does not:
+
+- **Up to 5k DV01 B1 beats B0 in every world** (ZF: up to 2.5k). This does not depend on how
+  passive adds are treated.
+- **Aggressor residuals are a small part of lone-quote fills**: 6% of B1's filled lots at 1k and 3%
+  at 50k, against 20% and 70% from passive adds (full credit). So the directly observable part does
+  not narrow the bracket much; the lower bound is close to the old no-credit world.
+- **From 10k up the sign depends on passive adds**: sellers who, in history, posted an offer at our
+  price after the level had cleared. Whether they would have hit our bid had it still been there is
+  a behavioural response that order-book history cannot show, least of all for an order that would
+  dominate the top of book. The central estimate says B1 up to 25k and B0 at 50k.

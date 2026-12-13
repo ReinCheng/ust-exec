@@ -435,3 +435,73 @@ def test_lone_quote_fill_follows_the_calibrated_probability() -> None:
     always = Policy("k1", **base, lone_kappa=(1.0,) * 20)
     o0, o1 = run(recs(rows), T, [(2_000_000, True, 4)], [never, always], 500_000)
     assert o0.rem == 4 and o1.rem == 0
+
+
+def _event(rows: list[tuple[str, str, int, int, int]], t0: int) -> np.ndarray:
+    """Rows of ONE exchange event (only the last record carries F_LAST), all at time t0."""
+    out = np.zeros(len(rows), dtype=DT)
+    for i, (a, s, o, p, q) in enumerate(rows):
+        out[i] = (a.encode(), s.encode(), o, p, q, F_LAST if i == len(rows) - 1 else 0, t0)
+    return out
+
+
+def test_aggressor_residual_is_certain_and_a_passive_add_is_not() -> None:
+    # Our buy 4 joins behind 10 lots at 1000. One event: seller 7 (aggressor) trades the 10 real
+    # lots and posts its remaining 6 at 1000 -> those 6 were sent as marketable: they fill us even
+    # with no credit for passive adds. A later, unrelated offer at 1000 does not.
+    head = recs([("A", "B", 1, 1000, 10), ("A", "A", 3, 1100, 500), ("N", "N", 0, 0, 0)])
+    sweep = _event(
+        [
+            ("T", "A", 7, 1000, 10),
+            ("F", "B", 1, 1000, 10),
+            ("C", "B", 1, 1000, 10),
+            ("A", "A", 7, 1000, 6),
+        ],
+        5_000_000,
+    )
+    later = recs([("A", "A", 8, 1000, 9)])
+    later["ts_recv"] = 6_000_000
+    r = np.concatenate([head, sweep, later])
+    base = {"theta": 1.01, "stop_ticks": 1e9, "horizon_s": 1e9}
+    lower = Policy("r0", **base, resid_sure=True, crossadd_credit=0.0)
+    none = Policy("none", **base, crossadd_credit=0.0)
+    o_r0, o_none = run(r, T, [(2_000_000, True, 20)], [lower, none], 500_000)
+    assert o_r0.total - o_r0.rem == 6 and o_r0.src == {"resid": 6}
+    assert o_none.rem == 20
+
+
+def test_a_credited_crossing_order_cannot_be_taken_again() -> None:
+    # The offer that filled our resting buy stays in history's book; a later market completion by the
+    # same parent must not buy those lots a second time.
+    head = recs([("A", "B", 1, 1000, 10), ("A", "A", 3, 1100, 500), ("N", "N", 0, 0, 0)])
+    sweep = _event(
+        [
+            ("T", "A", 7, 1000, 10),
+            ("F", "B", 1, 1000, 10),
+            ("C", "B", 1, 1000, 10),
+            ("A", "A", 7, 1000, 6),
+        ],
+        5_000_000,
+    )
+    r = np.concatenate([head, sweep])
+    pol = Policy(
+        "r0", theta=1.01, stop_ticks=1e9, horizon_s=1e9, resid_sure=True, crossadd_credit=0.0
+    )
+    (o,) = run(r, T, [(2_000_000, True, 20)], [pol], 500_000)
+    assert o.rem == 14 and o.took.get(7, (0,))[0] == 6
+
+
+def test_prorata_small_prints_never_credit_more_than_printed() -> None:
+    # 60% pro rata: our 50 lots are alone in front (the real order joined after us). Ten one-lot
+    # prints on the order behind us can never give us more than ten lots.
+    rows = [
+        ("A", "B", 1, 1000, 1),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 1),
+        ("A", "B", 2, 1000, 500),
+    ]
+    rows += [("F", "B", 2, 1000, 1)] * 10
+    pol = Policy("pr", theta=1.01, stop_ticks=1e9, horizon_s=1e9)
+    (o,) = run(recs(rows), T, [(2_000_000, True, 50)], [pol], 500_000, prorata=0.6)
+    assert 0 < o.total - o.rem <= 10

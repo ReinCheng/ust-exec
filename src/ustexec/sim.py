@@ -46,6 +46,21 @@ def _unit_hash(o: VOrder) -> float:
     return x / 2**32
 
 
+_M64 = 0xFFFFFFFFFFFFFFFF
+
+
+def _unit_hash64(o: VOrder) -> float:
+    """A repeatable pseudo-random number in [0, 1) for a parent order and its resting price. It does
+    not depend on the rule, the join count or the shown size, so twin rules share it and a rule
+    cannot redraw by cancelling and re-joining."""
+    x = (o.t_arr ^ (o.rest_px * 0x9E3779B97F4A7C15) ^ (o.total << 1) ^ int(o.is_buy)) & _M64
+    x = (x + 0x9E3779B97F4A7C15) & _M64
+    x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _M64
+    x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & _M64
+    x ^= x >> 31
+    return x / 2**64
+
+
 @dataclass(frozen=True, slots=True)
 class Policy:
     name: str
@@ -126,6 +141,13 @@ class Policy:
     # and no lone-quote fill is credited while the order rests at that price. 20 bins of I, from
     # real orders (scripts/depletion_curve.py). None = always credit (the earlier rule).
     lone_kappa: tuple[float, ...] | None = None
+    # Aggressor residuals are certain: when the order that arrives at our price is the remainder of
+    # an aggressor that traded in the same exchange event (it was sent as marketable down to our
+    # price), credit it in full whatever lone_kappa / crossadd_credit say; those then apply only to
+    # passive adds. With this switch the lone_kappa draw is made once per parent and price, with
+    # I = our REMAINING size / (remaining + nearest far size beyond our price): hiding size or
+    # re-joining cannot change it.
+    resid_sure: bool = False
     crossadd_credit: float = 1.0  # STRESS: share of a crossing add credited to a lone resting order
     tt_needs_front: bool = False  # STRESS: no trade-through credit while orders remain ahead of us
     behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
@@ -189,6 +211,8 @@ class VOrder:
     )  # real oid -> (lots taken, level)
     ep_key: tuple[int, int] = (0, 0)  # lone-quote episode: (resting price, join count)
     ep_ok: bool = True  # this episode's draw: True = the level breaks and lone-quote fills count
+    lone_draw: dict[int, bool] = field(default_factory=dict)  # resid_sure: draw per resting price
+    acc_ff: float = 0.0  # fractional FIFO-part credit carried between prints (pro-rata books)
     back_ref: int = 0  # back-off: the touch price we stepped back from (0 = not backed off)
     back_t: int = 0
     n_back: int = 0  # number of back-offs
@@ -513,14 +537,21 @@ class Sim:
                 )
                 pr = int(o.acc_pr)
                 o.acc_pr -= pr
-                fifo = credit - int(self.prorata * credit)
                 if oid in o.ahead:
                     cut = min(size, o.ahead[oid])
                     o.ahead[oid] -= cut
                     o.ahead_qty -= cut
                     got = pr
+                elif o.ahead_qty <= 0:
+                    # the FIFO part of the print, carried in fractions so that small prints are
+                    # not credited twice (once whole here and again through the pro-rata part)
+                    o.acc_ff += (1.0 - self.prorata) * credit
+                    fifo = int(o.acc_ff)
+                    o.acc_ff -= fifo
+                    got = pr + fifo
                 else:
-                    got = pr + (fifo if o.ahead_qty <= 0 else 0)
+                    got = pr
+                got = min(got, credit)  # never more than the print
                 if got > 0:
                     self._fill(o, o.rest_px, min(got, cap), passive=True, src="prorata")
             elif px == o.rest_px:
@@ -543,30 +574,76 @@ class Sim:
             if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
                 o.need_slice = True  # decide the next slice once this exchange event is complete
 
-    def on_cross_add(self, is_bid: bool, px: int, size: int) -> None:
+    def _far_beyond(self, o: VOrder) -> int:
+        """Size at the nearest far-side level strictly beyond our resting price, net of what this
+        order has already taken there (0 if there is none)."""
+        far_bid = not o.is_buy
+        side = self.book.bids if far_bid else self.book.asks
+        for px in self.book.prices(far_bid):
+            if (px > o.rest_px) if o.is_buy else (px < o.rest_px):
+                q = self._avail(o, far_bid, px, side[px])
+                if q > 0:
+                    return q
+        return 0
+
+    def _take_order(self, o: VOrder, is_bid: bool, px: int, oid: int, q: int) -> None:
+        """Debit ``q`` lots of one real order (it traded with us in the replay, but stays in
+        history's book), so the same lots cannot be taken again by this parent."""
+        lvl = (self.book.bids if is_bid else self.book.asks).get(px)
+        if lvl is None or oid not in lvl.orders:
+            return
+        t = o.taken.get((is_bid, px))
+        used = t[1] if t is not None and t[0] is lvl else 0
+        o.taken[(is_bid, px)] = (lvl, used + q)
+        had = o.took[oid][0] if oid in o.took else 0
+        if had == 0:
+            self.takers.setdefault(oid, []).append(o)
+        o.took[oid] = (had + q, (is_bid, px))
+
+    def on_cross_add(
+        self, is_bid: bool, px: int, size: int, oid: int = 0, resid: bool = False
+    ) -> None:
         """A real order was added (or moved) on side ``is_bid`` at a price that crosses our resting
-        order. The real book had nothing in front of it there, so our order is what it trades with."""
+        order. The real book had nothing in front of it there, so our order is what it trades with.
+        ``resid``: the order is the remainder of an aggressor that traded in this exchange event."""
         for o in self.active:
             if o.rest_px == 0 or o.is_buy == is_bid or o.rem <= 0:
                 continue
             if (px <= o.rest_px) if o.is_buy else (px >= o.rest_px):
-                kap = o.policy.lone_kappa
-                if kap is not None:
-                    key = (o.rest_px, o.n_join)
-                    if (
-                        o.ep_key != key
-                    ):  # first lone-quote event of this rest: does the level break?
-                        o.ep_key = key
-                        shown = o.disp if o.disp > 0 else o.rem
-                        far_px = o.rest_px + self.tick if o.is_buy else o.rest_px - self.tick
-                        far_q = self.book.level_qty(not o.is_buy, far_px) or shown
-                        i = shown / (shown + far_q)
-                        o.ep_ok = _unit_hash(o) < kap[min(len(kap) - 1, int(i * len(kap)))]
-                    if not o.ep_ok:
-                        continue
-                credit = int(size * o.policy.crossadd_credit)
+                p = o.policy
+                if p.resid_sure and resid:
+                    credit = (
+                        size  # demonstrated marketable volume: certain under fixed instructions
+                    )
+                else:
+                    kap = p.lone_kappa
+                    if kap is not None and p.resid_sure:
+                        ok = o.lone_draw.get(o.rest_px)
+                        if ok is None:  # one draw per parent and price: does this level break?
+                            far_q = self._far_beyond(o)
+                            i = o.rem / (o.rem + far_q) if far_q > 0 else 1.0
+                            ok = _unit_hash64(o) < kap[min(len(kap) - 1, int(i * len(kap)))]
+                            o.lone_draw[o.rest_px] = ok
+                        if not ok:
+                            continue
+                    elif kap is not None:  # first calibrated rule (2026-12-13), kept for comparison
+                        key = (o.rest_px, o.n_join)
+                        if o.ep_key != key:
+                            o.ep_key = key
+                            shown = o.disp if o.disp > 0 else o.rem
+                            far_px = o.rest_px + self.tick if o.is_buy else o.rest_px - self.tick
+                            far_q = self.book.level_qty(not o.is_buy, far_px) or shown
+                            i = shown / (shown + far_q)
+                            o.ep_ok = _unit_hash(o) < kap[min(len(kap) - 1, int(i * len(kap)))]
+                        if not o.ep_ok:
+                            continue
+                    credit = int(size * p.crossadd_credit)
                 cap = o.disp if o.disp > 0 else credit
-                self._fill(o, o.rest_px, min(credit, cap), passive=True, src="crossadd")
+                q = min(credit, cap, o.rem)
+                if q > 0:
+                    self._fill(o, o.rest_px, q, passive=True, src="resid" if resid else "crossadd")
+                    if p.resid_sure and oid:
+                        self._take_order(o, is_bid, px, oid, q)
                 if o.disp == 0 and o.policy.slice_frac + o.policy.slice_lots > 0 and o.rem > 0:
                     o.need_slice = True
 
@@ -1063,13 +1140,17 @@ def run(
     nxt = 0
     last_tob: tuple[int, int, int, int] = (0, 0, 0, 0)
     ev = -1  # index of the current exchange event (F_LAST records)
+    ev_aggr: set[int] = set()  # order ids that traded as aggressor in the current exchange event
     at_start = True
     for k in range(len(recs)):
         if at_start and (sim.active or sim.shadow_q) and int(ts_a[k]) >= sim.next_pend:
             sim.exec_due(int(ts_a[k]))
         at_start = bool(fl[k] & F_LAST)
         a = act[k]
-        if a == b"F":
+        if a == b"T":
+            if oid_a[k]:
+                ev_aggr.add(int(oid_a[k]))
+        elif a == b"F":
             is_bid = side[k] == b"B"
             if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
                 sim.flow.on("trade", is_bid, int(sz_a[k]), int(ts_a[k]))
@@ -1080,7 +1161,9 @@ def run(
             if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
                 sim.flow.on("add", is_bid, int(sz_a[k]), int(ts_a[k]))
             if sim.active:
-                sim.on_cross_add(is_bid, int(px_a[k]), int(sz_a[k]))
+                sim.on_cross_add(
+                    is_bid, int(px_a[k]), int(sz_a[k]), int(oid_a[k]), int(oid_a[k]) in ev_aggr
+                )
         elif a == b"C":
             oid = int(oid_a[k])
             cloc = book.where.get(oid)
@@ -1104,11 +1187,13 @@ def run(
                 kept = loc is not None and loc[1] == new_px and new_sz <= old
                 sim._took_change(oid, new_sz if kept else 0)
             if sim.active and loc is not None and loc[1] != new_px:
-                sim.on_cross_add(side[k] == b"B", new_px, new_sz)
+                sim.on_cross_add(side[k] == b"B", new_px, new_sz, oid, oid in ev_aggr)
         elif a == b"R":
             book.clear()
         if not fl[k] & F_LAST:
             continue
+        if ev_aggr:
+            ev_aggr.clear()
         ts = int(ts_a[k])
         ev += 1
         if next_dir is not None:

@@ -455,17 +455,25 @@ def calib_policies(root: str) -> list[Policy]:
     ]
 
 
-WORLDS = {  # fill-rule worlds; every candidate is judged against B1 inside the same world
-    "K_": "calibrated lone-quote fills (primary)",
-    "": "full lone-quote credit (optimistic)",
-    "STRESS_noxadd_": "no lone-quote credit (pessimistic)",
+# Fill-rule worlds; every candidate is judged against B1 inside the same world. A lone-quote fill is
+# either the remainder of an aggressor that traded in the same exchange event ("residual": it was
+# sent as marketable, so it is credited in every R world) or a passive add at our price (uncertain).
+WORLDS = {
+    "RK_": "aggressor residuals certain, passive adds by the calibrated curve (central)",
+    "R0_": "aggressor residuals only, no credit for passive adds (lower bound for resting)",
+    "": "full lone-quote credit (upper bound for resting)",
     "STRESS_noadv_": "cancels ahead of us do not move us up",
+    "K_": "first calibrated rule: every lone-quote fill by the curve (superseded, for comparison)",
+    "STRESS_noxadd_": "no lone-quote credit at all, residuals included (extreme)",
 }
+REQUIRED = ("R0_", "", "STRESS_noadv_")  # worlds in which a candidate must not be worse than B1
 
 
 def worlds(root: str, name: str, **kw: Any) -> list[Policy]:
-    """One rule in the four fill-rule worlds (see WORLDS); the names differ only by the prefix."""
+    """One rule in every fill-rule world (see WORLDS); the names differ only by the prefix."""
     return [
+        Policy(f"RK_{name}", **kw, lone_kappa=kappa_table(root), resid_sure=True),
+        Policy(f"R0_{name}", **kw, crossadd_credit=0.0, resid_sure=True),
         Policy(f"K_{name}", **kw, lone_kappa=kappa_table(root)),
         Policy(name, **kw),
         Policy(f"STRESS_noxadd_{name}", **kw, crossadd_credit=0.0),
@@ -710,7 +718,7 @@ def one_day(
                 **{f"x0_{n}": v for n, v in zip(FEATURES, o.x0, strict=False)},
                 **{
                     f"src_{k}": o.src.get(k, 0) / o.total
-                    for k in ("same", "through", "crossadd", "prorata", "aggr", "bookout")
+                    for k in ("same", "through", "crossadd", "resid", "prorata", "aggr", "bookout")
                 },
             }
         )
