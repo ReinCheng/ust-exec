@@ -347,7 +347,27 @@ RACE2 = [  # wide_never plus a model-filtered cross (B0 trigger AND P(far clears
         for q in (0.2, 0.35, 0.5, 0.65)
     ],
 ]
+_W = {**_N, "improve_wide": True}
+LARGE_HYB = [  # large orders: wide_never, then hand over to B0 after a while; each with a no-crossing-add twin
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("wide_never", **_W),
+    Policy("wide_sw60", **_W, switch_s=60.0, switch_theta=TH),
+    Policy("wide_sw120", **_W, switch_s=120.0, switch_theta=TH),
+    Policy("wide_th5", theta=TH + 0.05, stop_ticks=STOP, improve_wide=True),
+    Policy("STRESS_noxadd_B0", theta=TH, stop_ticks=STOP, crossadd_credit=0.0),
+    Policy("STRESS_noxadd_wide_never", **_W, crossadd_credit=0.0),
+    Policy("STRESS_noxadd_wide_sw60", **_W, switch_s=60.0, switch_theta=TH, crossadd_credit=0.0),
+    Policy("STRESS_noxadd_wide_sw120", **_W, switch_s=120.0, switch_theta=TH, crossadd_credit=0.0),
+    Policy(
+        "STRESS_noxadd_wide_th5",
+        theta=TH + 0.05,
+        stop_ticks=STOP,
+        improve_wide=True,
+        crossadd_credit=0.0,
+    ),
+]
 SETS = {
+    "large_hyb": LARGE_HYB,
     "race2": RACE2,
     "final_check": FINAL_CHECK,
     "placement2": PLACEMENT2,
