@@ -122,6 +122,9 @@ class VOrder:
     dead_done: bool = False
     n_moves: int = 0  # adverse moves of our side's best price away from our order
     join_t: int = 0  # time our current child reached the book
+    need_slice: bool = False  # a slice finished during this event: plan the next at the event's end
+    acc_pr: float = 0.0  # fractional pro-rata credit carried between prints
+    acc_hc: float = 0.0  # fractional haircut credit carried between prints
     behind_done: bool = False  # stepped up from behind: do not go behind again
     abs_px: int = 0  # absorb stress: price of the first passive slice fill
     abs_debt: int = 0  # absorb stress: hidden lots still to be absorbed at abs_px
@@ -345,7 +348,12 @@ class Sim:
             if o.rest_px == 0 or o.is_buy != is_bid or o.rem <= 0:
                 continue
             p = o.policy
-            credit = size if p.fill_haircut >= 1.0 else int(size * p.fill_haircut)
+            if p.fill_haircut >= 1.0:
+                credit = size
+            else:
+                o.acc_hc += size * p.fill_haircut
+                credit = int(o.acc_hc)
+                o.acc_hc -= credit
             cap = o.disp if o.disp > 0 else credit
             sliced = o.disp > 0
             if px == o.rest_px and self.prorata > 0:
@@ -353,7 +361,11 @@ class Sim:
                 # the rest follows FIFO through the queue ahead of us.
                 shown = o.disp if o.disp > 0 else o.rem
                 lvl_q = self.book.level_qty(is_bid, px)
-                pr = int(self.prorata * credit * shown / (lvl_q + shown)) if lvl_q + shown else 0
+                o.acc_pr += (
+                    self.prorata * credit * shown / (lvl_q + shown) if lvl_q + shown else 0.0
+                )
+                pr = int(o.acc_pr)
+                o.acc_pr -= pr
                 fifo = credit - int(self.prorata * credit)
                 if oid in o.ahead:
                     cut = min(size, o.ahead[oid])
@@ -382,7 +394,19 @@ class Sim:
             ):
                 self._fill(o, o.rest_px, min(credit, cap), passive=True)
             if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
-                self._schedule_join(o, ts, self.latency_ns)  # next slice, back of queue
+                o.need_slice = True  # decide the next slice once this exchange event is complete
+
+    def on_cross_add(self, is_bid: bool, px: int, size: int) -> None:
+        """A real order was added (or moved) on side ``is_bid`` at a price that crosses our resting
+        order. The real book had nothing in front of it there, so our order is what it trades with."""
+        for o in self.active:
+            if o.rest_px == 0 or o.is_buy == is_bid or o.rem <= 0:
+                continue
+            if (px <= o.rest_px) if o.is_buy else (px >= o.rest_px):
+                cap = o.disp if o.disp > 0 else size
+                self._fill(o, o.rest_px, min(size, cap), passive=True)
+                if o.disp == 0 and o.policy.slice_frac + o.policy.slice_lots > 0 and o.rem > 0:
+                    o.need_slice = True
 
     def on_change(self, oid: int, new_size: int) -> None:
         """After a Cancel or Modify: ``new_size`` is the size that keeps its priority (0 if none)."""
@@ -434,6 +458,9 @@ class Sim:
             self._sweep(o, None)
         elif kind == "join":
             self._join(o)
+        elif kind == "pull":
+            self._cancel_rest(o)
+            o.pulled_t = ts
 
     def _decide(self, o: VOrder, ts: int) -> None:
         p = o.policy
@@ -513,8 +540,9 @@ class Sim:
             and o.ahead_qty <= p.pull_k * shown
             and self.recent_vol(o.is_buy, ts) >= p.pull_k * shown
         ):
-            self._cancel_rest(o)  # our side is being hit hard and we are near the front: step out
-            o.pulled_t, o.pulled_mid = ts, bb + ba
+            # our side is being hit hard and we are near the front: step out (after latency)
+            o.pend_kind, o.pend_t = "pull", ts + self.latency_ns
+            o.pulled_mid = bb + ba
         elif o.rest_px != own_px and not p.keep_on_miss:
             ref = o.behind_ref or o.rest_px
             moved_away = (own_px > ref) if o.is_buy else (own_px < ref)
@@ -602,6 +630,9 @@ class Sim:
                 self._start(o)
             if o.pend_kind and ts >= o.pend_t:
                 self._execute_pending(o, ts)
+            o.need_slice = (
+                False  # a finished slice is re-planned by _decide from the post-event book
+            )
             if o.rem > 0 and not o.pend_kind:
                 self._decide(o, ts)
                 if o.pend_kind and o.pend_t <= ts:
@@ -663,6 +694,8 @@ def run(
             book.add(int(oid_a[k]), is_bid, int(px_a[k]), int(sz_a[k]))
             if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
                 sim.flow.on("add", is_bid, int(sz_a[k]), int(ts_a[k]))
+            if sim.active:
+                sim.on_cross_add(is_bid, int(px_a[k]), int(sz_a[k]))
         elif a == b"C":
             oid = int(oid_a[k])
             cloc = book.where.get(oid)
@@ -680,6 +713,8 @@ def run(
             if oid in sim.owners:
                 kept = loc is not None and loc[1] == new_px and new_sz <= old
                 sim.on_change(oid, new_sz if kept else 0)
+            if sim.active and loc is not None and loc[1] != new_px:
+                sim.on_cross_add(side[k] == b"B", new_px, new_sz)
         elif a == b"R":
             book.clear()
         if not fl[k] & F_LAST:

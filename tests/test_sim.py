@@ -278,3 +278,36 @@ def test_book_out_penalty_is_not_a_free_fill() -> None:
     pol = Policy("sweep", theta=1.01, stop_ticks=-1.0)
     o = run(recs(rows), T, [(2_000_000, True, 10)], [pol], 500_000)[0]
     assert o.cash == 3 * 11.0 + 7 * 15.0
+
+
+def test_crossing_add_fills_a_lone_resting_order() -> None:
+    # We rest at 1000 after the real bid there is cancelled; a seller then posts an ask at 1000.
+    # The real book had no bid there, so in reality that ask trades with our order.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 10),
+        ("A", "A", 7, 1000, 6),
+    ]
+    pol = Policy("lone", theta=1.01, stop_ticks=1e9, horizon_s=1e9)
+    o = run(recs(rows), T, [(2_000_000, True, 4)], [pol], 500_000)[0]
+    assert o.rem == 0 and o.passive_qty == 4 and o.cash == 4 * 10.0
+
+
+def test_pull_takes_effect_after_latency() -> None:
+    # A heavy sell burst against our side triggers a pull; a fill inside the latency still counts.
+    rows = [
+        ("A", "B", 1, 1000, 2),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("F", "B", 1, 1000, 2),
+        ("C", "B", 1, 1000, 2),
+        ("A", "B", 4, 1000, 50),
+    ]
+    out = np.zeros(len(rows) + 1, dtype=DT)
+    out[: len(rows)] = recs(rows)
+    out[len(rows)] = (b"F", b"B", 4, 1000, 3, F_LAST, 6_200_000)  # 0.2 ms after the pull decision
+    pol = Policy("pull", theta=1.01, stop_ticks=1e9, pull_k=0.1, horizon_s=1e9)
+    o = run(out, T, [(2_000_000, True, 3)], [pol], 500_000)[0]
+    assert o.passive_qty == 3
