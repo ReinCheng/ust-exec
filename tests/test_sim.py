@@ -539,3 +539,19 @@ def test_split_fix_does_not_pay_a_whole_lot_for_a_one_lot_print() -> None:
     s = run(recs(rows), T, [(2_000_000, True, 5)], [ZT_K], 500_000, prorata=0.6)[0]
     f = run(recs(rows), T, [(2_000_000, True, 5)], [ZT_K], 500_000, prorata=0.6, pr_fix=True)[0]
     assert s.passive_qty == 1 and f.passive_qty == 0
+
+
+def test_behind_after_an_adverse_move_only() -> None:
+    # Mid rises at 4 ms (the bid steps up to 1050 with the ask at 1100): adverse for a buy, good
+    # for a sell. With the adverse filter the buy rests one tick behind, the sell joins the touch.
+    rows = [*BASE, ("A", "B", 6, 1050, 5), ("N", "N", 0, 0, 0)]
+    pol = Policy(
+        "rba",
+        theta=1.01,
+        stop_ticks=1e9,
+        horizon_s=1e9,
+        behind_move_ms=1000.0,
+        behind_move_adverse=True,
+    )
+    sell, buy = run(recs(rows), T, [(4_000_000, True, 4), (4_000_000, False, 4)], [pol], 500_000)
+    assert buy.rest_px == 950 and sell.rest_px == 1100

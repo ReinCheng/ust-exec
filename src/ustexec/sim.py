@@ -197,6 +197,7 @@ class Policy:
     behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
     # rest one tick behind at the first join when the mid moved less than behind_move_ms ago (0 = off)
     behind_move_ms: float = 0.0
+    behind_move_adverse: bool = False  # ... only when that move went against us (up for a buy)
     race_mode: str = (
         "replace"  # "replace" the imbalance trigger, "and" (filter it) or "or" (add to it)
     )
@@ -550,6 +551,9 @@ class Sim:
                 and o.n_join == 0
                 and ts - self.last_move_ts < int(p.behind_move_ms * 1e6)
             )
+            if recent and p.behind_move_adverse:
+                d = self.mid_v[-1] - self.mid_v[-2] if len(self.mid_v) >= 2 else 0
+                recent = (d > 0) if o.is_buy else (d < 0)
             if thin or recent:
                 o.pend_ref = (
                     px  # our side is thin: price likely moves our way; wait one tick behind
