@@ -154,7 +154,40 @@ WAVE4 = [
     Policy("STRESS_ttf_B0", theta=TH, stop_ticks=STOP, tt_needs_front=True),
     Policy("STRESS_ttf_slice10_never", **_S10N, tt_needs_front=True),
 ]
+# Wave 5 (review round 1, Grok and Codex): fixed-lot display, pulling, clocks, and pessimistic stresses.
+_N = {"theta": 1.01, "stop_ticks": STOP}
+WAVE5 = [
+    Policy("B0", theta=TH, stop_ticks=STOP),
+    Policy("never_cross", **_N),
+    Policy("slice10_never", **_N, slice_frac=0.10),
+    Policy("lots1_never", **_N, slice_lots=1),
+    Policy("lots2_never", **_N, slice_lots=2),
+    Policy("lots5_never", **_N, slice_lots=5),
+    Policy("never_pull2", **_N, pull_k=2.0),
+    Policy("lots2_never_pull2", **_N, slice_lots=2, pull_k=2.0),
+    Policy("never_dead15", **_N, dead_s=15.0),
+    Policy("slice10_never_dead30", **_N, slice_frac=0.10, dead_s=30.0),
+    Policy(
+        "slice10_never_swtake120",
+        **_N,
+        slice_frac=0.10,
+        switch_s=120.0,
+        switch_theta=TH,
+        switch_take=True,
+    ),
+    Policy("slice10_never_sw120", **_N, slice_frac=0.10, switch_s=120.0, switch_theta=TH),
+    # pessimistic twins
+    Policy("STRESS_noadv_B0", theta=TH, stop_ticks=STOP, cancel_advances=False),
+    Policy("STRESS_noadv_never_cross", **_N, cancel_advances=False),
+    Policy("STRESS_noadv_slice10_never", **_N, slice_frac=0.10, cancel_advances=False),
+    Policy("STRESS_noadv_lots2_never", **_N, slice_lots=2, cancel_advances=False),
+    Policy("STRESS_absorb_slice10_never", **_N, slice_frac=0.10, absorb=True),
+    Policy("STRESS_absorb_lots2_never", **_N, slice_lots=2, absorb=True),
+    Policy("STRESS_ttf_B0", theta=TH, stop_ticks=STOP, tt_needs_front=True),
+    Policy("STRESS_ttf_slice10_never", **_N, slice_frac=0.10, tt_needs_front=True),
+]
 SETS = {
+    "wave5": WAVE5,
     "b0": POLICIES,
     "wave1": WAVE1,
     "wave1b": WAVE1B,

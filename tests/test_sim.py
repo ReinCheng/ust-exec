@@ -207,3 +207,74 @@ def test_fill_haircut_halves_passive_credit() -> None:
     pol = Policy("h", theta=1.01, stop_ticks=1e9, fill_haircut=0.5, horizon_s=1e9)
     o = run(recs(rows), T, [(2_000_000, True, 10)], [pol], 500_000)[0]
     assert o.total - o.rem == 4
+
+
+def test_cancels_ahead_do_not_advance_under_stress() -> None:
+    # 10 lots ahead are cancelled. Normally a later 4-lot print behind us fills us; under the stress
+    # the phantom 10 must be traded through first.
+    rows = [
+        ("A", "B", 1, 1000, 10),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 10),
+        ("A", "B", 4, 1000, 40),
+        ("F", "B", 4, 1000, 4),
+    ]
+    base = Policy("b", theta=1.01, stop_ticks=1e9, horizon_s=1e9)
+    stress = Policy("s", theta=1.01, stop_ticks=1e9, horizon_s=1e9, cancel_advances=False)
+    o1, o2 = run(recs(rows), T, [(2_000_000, True, 4)], [base, stress], 500_000)
+    assert o1.rem == 0 and o2.rem == 4
+
+
+def test_slice_lots_shows_fixed_size() -> None:
+    rows = [
+        ("A", "B", 1, 1000, 100),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 100),
+        ("A", "B", 4, 1000, 40),
+        ("F", "B", 4, 1000, 30),
+    ]
+    pol = Policy("sl", theta=1.01, stop_ticks=1e9, slice_lots=2, horizon_s=1e9)
+    o = run(recs(rows), T, [(2_000_000, True, 50)], [pol], 500_000)[0]
+    assert o.total - o.rem == 2
+
+
+def test_absorb_reprices_hidden_size_to_first_slice_price() -> None:
+    # Slice of 2 fills at 1000; the next slice fills at 900, but under absorb the hidden 2 lots are
+    # charged at 1000 (they would have filled our whole order there).
+    rows = [
+        ("A", "B", 1, 1000, 20),
+        ("A", "A", 3, 1100, 500),
+        ("N", "N", 0, 0, 0),
+        ("C", "B", 1, 1000, 20),
+        ("A", "B", 4, 1000, 40),
+        ("F", "B", 4, 1000, 2),
+        ("A", "B", 5, 900, 10),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+        ("F", "B", 9, 800, 5),
+    ]
+    kw = {"theta": 1.01, "stop_ticks": 1e9, "slice_lots": 2, "horizon_s": 1e9}
+    o1, o2 = run(
+        recs(rows),
+        T,
+        [(2_000_000, True, 4)],
+        [Policy("a", **kw), Policy("b", **kw, absorb=True)],
+        500_000,
+    )
+    assert o1.rem == 0 and o2.rem == 0
+    assert o2.cash >= o1.cash  # absorb is never cheaper
+
+
+def test_book_out_penalty_is_not_a_free_fill() -> None:
+    # A market sweep for 10 lots against 3 displayed: 7 lots pay 4 ticks beyond the last level.
+    rows = [
+        ("A", "B", 1, 1000, 90),
+        ("A", "A", 3, 1100, 3),
+        ("N", "N", 0, 0, 0),
+        ("N", "N", 0, 0, 0),
+    ]
+    pol = Policy("sweep", theta=1.01, stop_ticks=-1.0)
+    o = run(recs(rows), T, [(2_000_000, True, 10)], [pol], 500_000)[0]
+    assert o.cash == 3 * 11.0 + 7 * 15.0

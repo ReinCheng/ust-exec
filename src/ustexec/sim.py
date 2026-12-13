@@ -23,6 +23,8 @@ import numpy as np
 from ustexec.book import F_LAST, Book, Level
 from ustexec.features import Flow, features
 
+BOOK_OUT_TICKS = 4  # penalty when a market sweep runs out of displayed depth
+
 
 @dataclass(frozen=True, slots=True)
 class Policy:
@@ -63,6 +65,13 @@ class Policy:
     adaptive_display: bool = False  # show all if R/Q <= 0.05, 10% of Q if <= 0.25, else 5% of Q
     switch_s: float = 0.0  # after switch_s seconds, finish like B0: show all, cross at switch_theta
     switch_theta: float = 1.01
+    slice_lots: int = 0  # show at most slice_lots lots, independent of the touch (0 = off)
+    pull_k: float = 0.0  # pull (no cross) when own-side recent traded volume >= pull_k * shown
+    pull_wait_ms: float = 100.0  # after a pull, re-join when the mid moves or after this long
+    dead_s: float = 0.0  # if nothing filled after dead_s seconds, take the far touch + 1 tick once
+    switch_take: bool = False  # at switch_s, take the far touch + 1 tick instead of showing all
+    cancel_advances: bool = True  # STRESS when False: cancels ahead of us do not move us up
+    absorb: bool = False  # STRESS: hidden size must first absorb sell flow at the first slice price
     fill_haircut: float = 1.0  # STRESS: credit only this fraction of each eligible print to us
     tt_needs_front: bool = False  # STRESS: no trade-through credit while orders remain ahead of us
     behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
@@ -102,6 +111,11 @@ class VOrder:
     arm_t: int = 0  # time the cross trigger first held (confirm_ms)
     arm_px: int = 0
     switched: bool = False  # the duration controller has handed the order to B0 mode
+    pulled_t: int = 0  # time of the last pull (pull_k)
+    pulled_mid: int = 0
+    dead_done: bool = False
+    abs_px: int = 0  # absorb stress: price of the first passive slice fill
+    abs_debt: int = 0  # absorb stress: hidden lots still to be absorbed at abs_px
     taken: dict[tuple[bool, int], tuple[Level, int]] = field(
         default_factory=dict
     )  # own ledger: (is_bid, px) -> (id(level), qty)
@@ -156,6 +170,11 @@ class Sim:
                 return px, q
         return 0, 0
 
+    def recent_vol(self, is_bid: bool, ts: int) -> float:
+        """Decayed traded volume against resting orders on side ``is_bid`` (about the last tau)."""
+        dt = ts - self.dvol_t[is_bid]
+        return self.dvol[is_bid] * float(np.exp(-dt / self.tau_ns)) if dt > 0 else self.dvol[is_bid]
+
     def depletion_in(self, is_bid: bool, ts: int, horizon_ns: int) -> float:
         """Expected traded volume against resting orders on side ``is_bid`` over ``horizon_ns``."""
         dt = ts - self.dvol_t[is_bid]
@@ -164,27 +183,32 @@ class Sim:
         )
         return level * horizon_ns / self.tau_ns
 
-    def _sweep(self, o: VOrder, limit: int | None) -> int:
-        """Take far-side depth up to ``limit`` (None = market). Returns quantity filled."""
+    def _sweep(self, o: VOrder, limit: int | None, qty: int | None = None) -> int:
+        """Take far-side depth up to ``limit`` (None = market), at most ``qty`` lots (None = all)."""
         far_bid = not o.is_buy
         side = self.book.bids if far_bid else self.book.asks
+        want = o.rem if qty is None else min(qty, o.rem)
         got = 0
         last = 0
         for px in self.book.prices(far_bid):
             if limit is not None and (px > limit if o.is_buy else px < limit):
                 break
             lvl = side[px]
-            q = min(o.rem, self._avail(o, far_bid, px, lvl))
+            q = min(want - got, self._avail(o, far_bid, px, lvl))
             if q > 0:
                 self._take(o, far_bid, px, lvl, q)
                 self._fill(o, px, q, passive=False)
                 got += q
             last = px
-            if o.rem <= 0:
+            if got >= want:
                 break
-        if limit is None and o.rem > 0:  # book exhausted: charge one tick beyond the last level
-            worst = (last + self.tick) if o.is_buy else (last - self.tick)
-            self._fill(o, worst, o.rem, passive=False)
+        if limit is None and got < want:
+            # Book exhausted: an explicit penalty BOOK_OUT_TICKS beyond the last level (or beyond the
+            # arrival mid when the far side is empty), the same for every policy.
+            ref = last if last else round(o.mid0 * self.tick)
+            step = BOOK_OUT_TICKS * self.tick
+            self._fill(o, ref + step if o.is_buy else ref - step, want - got, passive=False)
+            got = want
         return got
 
     # ----- resting ----------------------------------------------------------------------------
@@ -193,8 +217,20 @@ class Sim:
         if q <= 0:
             return
         self.dirty = True
-        o.cash += px / self.tick * q
+        if (
+            passive
+            and o.policy.absorb
+            and o.abs_debt > 0
+            and ((px < o.abs_px) if o.is_buy else (px > o.abs_px))
+        ):
+            a = min(q, o.abs_debt)  # these lots would have filled our full order at the first price
+            o.cash += o.abs_px / self.tick * a + px / self.tick * (q - a)
+            o.abs_debt -= a
+        else:
+            o.cash += px / self.tick * q
         o.rem -= q
+        if passive and o.policy.absorb and o.abs_px == 0 and o.disp > 0:
+            o.abs_px, o.abs_debt = px, o.rem  # the hidden remainder at the first slice price
         if passive:
             o.passive_qty += q
             if o.disp > 0:
@@ -228,6 +264,8 @@ class Sim:
                 return 0
             frac = 0.10 if d <= 0.25 else 0.05
             return min(o.rem, max(1, int(frac * touch_q)))
+        if p.slice_lots > 0:
+            return min(o.rem, p.slice_lots)
         if p.slice_frac > 0:
             return min(o.rem, max(1, int(p.slice_frac * touch_q)))
         return 0
@@ -266,10 +304,14 @@ class Sim:
         far = self.book.best_ask if o.is_buy else self.book.best_bid
         if far and (
             (px >= far) if o.is_buy else (px <= far)
-        ):  # book moved: our limit is marketable
+        ):  # the book moved: limit is marketable
             self._cancel_rest(o)
-            self._sweep(o, px)
+            child = self._display(o, o.pend_q) or o.rem  # take at most the child we planned to show
+            self._sweep(o, px, child)
             if o.rem <= 0:
+                return
+            if child < o.rem:  # a slice: the rest goes on with a fresh decision
+                self._schedule_join(o, o.pend_t, self.latency_ns)
                 return
         o.behind_ref = o.pend_ref
         self._rest_at(o, px, o.pend_q)
@@ -311,6 +353,12 @@ class Sim:
                     o.ahead_qty -= cut
                 elif o.ahead_qty <= 0:
                     self._fill(o, o.rest_px, min(credit, cap), passive=True)
+                elif not p.cancel_advances and not o.ahead:
+                    # only phantom (cancelled) size is ahead: prints consume it first
+                    use = min(size, o.ahead_qty)
+                    o.ahead_qty -= use
+                    if size - use > 0 and o.ahead_qty <= 0:
+                        self._fill(o, o.rest_px, min(credit - use, cap), passive=True)
             elif ((px < o.rest_px) if o.is_buy else (px > o.rest_px)) and not (
                 p.tt_needs_front and o.ahead_qty > 0
             ):
@@ -326,7 +374,10 @@ class Sim:
         for o in lst:
             have = o.ahead.get(oid, 0)
             keep = min(have, new_size)
-            o.ahead_qty -= have - keep
+            if o.policy.cancel_advances:
+                o.ahead_qty -= (
+                    have - keep
+                )  # (STRESS off: the cancelled size stays ahead as a phantom)
             if keep > 0:
                 o.ahead[oid] = keep
             else:
@@ -393,9 +444,21 @@ class Sim:
             o.timed_out = True
             o.pend_kind, o.pend_t = "sweep", ts + self.latency_ns
         elif p.switch_s > 0 and not o.switched and ts - o.t_arr >= int(p.switch_s * 1e9):
-            o.switched = True  # hand over to B0 mode: show everything again
-            if o.disp > 0:
-                self._schedule_join(o, ts, self.latency_ns)
+            o.switched = True  # hand over to B0 mode
+            if p.switch_take:  # finish with a limit at the far touch + 1 tick
+                step = self.tick if o.is_buy else -self.tick
+                o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px + step
+            elif o.disp > 0:
+                self._schedule_join(o, ts, self.latency_ns)  # show everything again
+        elif (
+            p.dead_s > 0
+            and not o.dead_done
+            and o.passive_qty == 0
+            and ts - o.t_arr >= int(p.dead_s * 1e9)
+        ):
+            o.dead_done = True  # nothing has filled: take the far touch + 1 tick once
+            step = self.tick if o.is_buy else -self.tick
+            o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px + step
         elif p.oracle:
             against = (self.next_dir > 0) if o.is_buy else (self.next_dir < 0)
             if against:
@@ -405,7 +468,19 @@ class Sim:
         elif self._cross_now(o, ts, imb, far_q, far_px, own_px):
             o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
         elif o.rest_px == 0:
+            if o.pulled_t:  # pulled: wait for the mid to move or for pull_wait_ms
+                if bb + ba == o.pulled_mid and ts - o.pulled_t < int(p.pull_wait_ms * 1e6):
+                    return
+                o.pulled_t = 0
             self._schedule_join(o, ts, self.latency_ns)
+        elif (
+            p.pull_k > 0
+            and o.rest_px == own_px
+            and o.ahead_qty <= p.pull_k * shown
+            and self.recent_vol(o.is_buy, ts) >= p.pull_k * shown
+        ):
+            self._cancel_rest(o)  # our side is being hit hard and we are near the front: step out
+            o.pulled_t, o.pulled_mid = ts, bb + ba
         elif o.rest_px != own_px and not p.keep_on_miss:
             ref = o.behind_ref or o.rest_px
             moved_away = (own_px > ref) if o.is_buy else (own_px < ref)
