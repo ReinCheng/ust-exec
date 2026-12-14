@@ -40,11 +40,9 @@ NAMES = {
     "B0": "B0 (the desk's rule)",
     "B1": "B1 (never cross)",
     "B2": "B2 (the complete rule)",
-    "B0C": "B0C (B0, 10k shown)",
     "B2v": "B2, traded volume conserved",
-    "B0Cv": "B0C, traded volume conserved",
 }
-COLOUR = {"B0": ORANGE, "B1": BLUE, "B2": GREEN_DARK, "B0C": ORANGE, "B2v": GREEN_DARK}
+COLOUR = {"B0": ORANGE, "B1": BLUE, "B2": GREEN_DARK, "B2v": GREEN_DARK}
 TIME_LABEL = {30: "30 s", 60: "1 min", 120: "2 min", 300: "5 min", 900: "15 min", 1800: "30 min"}
 SHORT = {30: "30s", 60: "1m", 120: "2m", 300: "5m", 900: "15m", 1800: "30m"}
 LEGEND_TOP = {"orientation": "h", "yanchor": "bottom", "y": 1.02, "x": 0, "font": {"size": 12}}
@@ -102,7 +100,9 @@ def fig_map() -> tuple[go.Figure, dict[tuple[float, int], dict[str, float]]] | N
             hover[0][i][j] = (
                 f"{head}  B2 {b2:.4f} ticks a lot<br>B2 minus B0 {m:+.4f} [{lo:+.4f}, {hi:+.4f}]"
             )
-            clipped = any(c.startswith("B2v@") for c in w.columns) and d > 45
+            clipped = any(c.startswith("B2v@") for c in w.columns) and d >= 300
+            if any(c.startswith("B2v@") for c in w.columns) and 45 < d < 300:
+                hover[0][i][j] += "<br>B2 is the desk's rule here"
             if not clipped:
                 z[1, i, j] = z[0, i, j]
                 hover[1][i][j] = hover[0][i][j] + "<br>shown whole: the stress changes nothing"
@@ -131,7 +131,7 @@ def fig_map() -> tuple[go.Figure, dict[tuple[float, int], dict[str, float]]] | N
     scale = [[0.0, GREEN_DARK], [0.4, GREEN], [0.7, "#F1F3F5"], [1.0, ORANGE]]
     rows = [f"{s:g}k" for s in SIZES]
     for k in range(2):
-        text = [[_pct(v) for v in row] for row in z[k]]
+        text = [["= B0" if v == 0 else _pct(v) for v in row] for row in z[k]]
         fig.add_heatmap(
             z=z[k],
             x=[TIME_LABEL[d] for d in FINAL_S],
@@ -180,7 +180,7 @@ def fig_time() -> go.Figure | None:
         if w is None:
             continue
         r, c = divmod(k, 2)
-        for rule in ("B0", "B1", "B0C", "B2", "B2v"):
+        for rule in ("B0", "B1", "B2", "B2v"):
             cols = [f"{rule}@{d}" for d in FINAL_S]
             if not any(col in w for col in cols):
                 continue
@@ -216,50 +216,49 @@ def fig_time() -> go.Figure | None:
 CONV = (("", "as replayed"), ("l", "conserved, lag"), ("v", "conserved, level holds"))
 
 
-def fig_conserve(
-    size: float = 50.0, allowed: int = 1800
-) -> tuple[go.Figure, dict[str, float]] | None:
-    """Cost minus B0 of the complete rule and of the cautious mode, one row per fill world and way
-    of treating the real orders that our own fills displaced."""
-    rows: list[tuple[str, str, float, float, float, float]] = []
+def fig_conserve(size: float = 50.0) -> tuple[go.Figure, dict[str, float]] | None:
+    """Cost minus B0 of the complete rule with 30 and 5 minutes, one row per fill world and way of
+    treating the real orders that our own fills displaced."""
+    rows: list[tuple[str, int, float, float, float, float]] = []
     facts: dict[str, float] = {}
     ys: list[str] = []
     for world, wname in WORLDS:
         w = cell("final", world, size)
         if w is None:
             continue
-        b0 = float(w[f"B0@{allowed}"].mean())
         for tag, cname in CONV:
             y = f"{wname}, {cname}"
-            for rule in ("B2", "B0C"):
-                col = f"{rule}{tag}@{allowed}"
+            for allowed in (1800, 300):
+                col = f"B2{tag}@{allowed}"
                 if col not in w:
                     continue
+                b0 = float(w[f"B0@{allowed}"].mean())
                 m, lo, hi = gap(w, col, f"B0@{allowed}")
-                rows.append((y, rule, m, lo, hi, b0))
-                facts[f"{world}{tag}{rule}"] = 100 * m / b0
+                rows.append((y, allowed, m, lo, hi, b0))
+                facts[f"{world}{tag}{allowed}"] = 100 * m / b0
                 if y not in ys:
                     ys.append(y)
     if not rows:
         return None
     fig = go.Figure()
     fig.add_vline(x=0, line={"color": GREY, "width": 1})
-    for rule, colour, symbol in (("B2", GREEN_DARK, "circle"), ("B0C", ORANGE, "diamond")):
+    for allowed, colour, symbol in ((1800, GREEN_DARK, "circle"), (300, GREEN, "circle-open")):
         first = True
-        for y, r, m, lo, hi, b0 in rows:
-            if r != rule:
+        for y, a, m, lo, hi, b0 in rows:
+            if a != allowed:
                 continue
+            name = f"B2, {TIME_LABEL[allowed]} allowed"
             fig.add_scatter(
                 x=[m],
                 y=[y],
                 mode="markers",
-                name=NAMES[rule],
-                legendgroup=rule,
+                name=name,
+                legendgroup=str(allowed),
                 showlegend=first,
-                marker={"size": 10, "color": colour, "symbol": symbol},
+                marker={"size": 10, "color": colour, "symbol": symbol, "line": {"width": 2}},
                 error_x=_err(m, lo, hi, colour),
                 hovertemplate=(
-                    f"<b>{NAMES[rule]}</b><br>{y}<br>minus B0 {m:+.4f} ticks a lot "
+                    f"<b>{name}</b><br>{y}<br>minus B0 {m:+.4f} ticks a lot "
                     f"[{lo:+.4f}, {hi:+.4f}]<br>B0 costs {b0:.4f}: {100 * m / b0:+.0f}%"
                     "<extra></extra>"
                 ),
@@ -267,7 +266,7 @@ def fig_conserve(
             first = False
     _style(fig, 120 + 30 * len(ys), margin={"l": 220, "r": 20, "t": 40, "b": 52}, legend=LEGEND_TOP)
     fig.update_yaxes(categoryorder="array", categoryarray=ys[::-1], showgrid=False)
-    fig.update_xaxes(title_text="Cost minus B0's, ticks a lot (left = cheaper)", zeroline=False)
+    fig.update_xaxes(title_text="B2 minus B0, ticks a lot (left = cheaper)", zeroline=False)
     return fig, facts
 
 
@@ -349,7 +348,7 @@ def fig_after(size: float = 50.0, allowed: int = 1800) -> go.Figure | None:
     share = [100 * float(((adv >= lo) & (adv <= hi)).mean()) for _, lo, hi in AFTER]
     xs = [f"{n}<br>({s:.0f}%)" for n, s in zip(AFTER_SHORT, share, strict=True)]
     fig = go.Figure()
-    for r in ("B0", "B0C", "B2", "B2v"):
+    for r in ("B0", "B2", "B2v"):
         col = f"{r}@{allowed}"
         if col not in w:
             continue
@@ -360,7 +359,7 @@ def fig_after(size: float = 50.0, allowed: int = 1800) -> go.Figure | None:
             name=NAMES[r],
             marker={
                 "color": COLOUR[r],
-                "pattern": {"shape": "/" if r in ("B0C", "B2v") else ""},
+                "pattern": {"shape": "/" if r == "B2v" else ""},
                 "line": {"color": "white", "width": 1},
             },
             hovertemplate=f"<b>{NAMES[r]}</b><br>%{{x}}<br>%{{y:.3f}} ticks a lot<extra></extra>",
@@ -511,10 +510,9 @@ def fig_informed(size: float = 50.0) -> go.Figure | None:
     fig = go.Figure()
     for rule, allowed, dash, symbol in (
         ("B0", 1800, "solid", "circle"),
-        ("B0C", 1800, "dot", "circle-open"),
         ("B2", 1800, "solid", "circle"),
         ("B2v", 1800, "dash", "diamond-open"),
-        ("B2", 120, "dot", "circle"),
+        ("B2", 300, "dot", "circle-open"),
     ):
         col = f"{rule}@{allowed}"
         if col not in w:
@@ -552,17 +550,17 @@ GRADES = (
     (
         "B",
         "Registered, not read",
-        "Crossing by time left for small orders with a deadline (registered 2026-12-13); B2 and B0C for large orders with traded volume conserved (registered 2026-12-14). Both need fresh sessions.",
+        "Crossing by time left for small orders with a deadline (registered 2026-12-13); B2 for large orders with traded volume conserved (registered 2026-12-14). Both need fresh sessions.",
     ),
     (
         "C",
         "Development days; depends on the fill model",
-        "Large orders: B2 saves about half of B0's cost as replayed and a quarter to two fifths with traded volume conserved in the central fill world; nothing in the harsh world.",
+        "Large orders with 5 minutes or more: B2 saves about half of B0's cost as replayed and a tenth to two fifths with traded volume conserved in the central fill world; in the harsh one it saves 5% at best and is dearer than B0 at 10k and 25k.",
     ),
     (
         "C",
         "Development days",
-        "Large orders: B0 showing 10k at a time (B0C) is cheaper than B0 by little once volume is conserved, and dearer in one cell.",
+        "A large order with 45 s to 5 minutes, or one likely on the side of the coming move: the desk's rule as it is. B0 with a 10k display cap was tested and is B0 within 5% once volume is conserved.",
     ),
     (
         "D",
@@ -623,28 +621,27 @@ def build(out: Path) -> None:
     fc = fig_conserve()
     if fc:
         f = fc[1]
-        words = [
-            f"{_pct(f.get(key, float('nan')))} {label}"
+        parts = [
+            (key, label)
             for key, label in (
-                ("RKB2", "as replayed in the central world"),
-                ("RKvB2", "with volume conserved there"),
-                ("fullvB2", "conserved in the kind world"),
-                ("R0vB2", "conserved in the harsh world"),
+                ("RK1800", "as replayed in the central world"),
+                ("RKv1800", "with volume conserved there"),
+                ("fullv1800", "conserved in the kind world"),
+                ("R0v1800", "conserved in the harsh world"),
             )
-            if not math.isnan(f.get(key, float("nan")))
+            if key in f
         ]
+        said = ", ".join(f"<span class='k'>{_pct(f[k])}</span> {label}" for k, label in parts)
         sections.append(
             (
                 "How much of the large-order saving is the replay?",
-                "<p>Three reviewers said the same thing: when a clip of ours takes a seller's lots, "
-                "the real orders that seller filled in history should still stand in the book, and "
-                "the price path after it is not history's. The replay now has that as a stress, in two "
-                "forms, inside each fill world. For a 50k order with 30 minutes B2 changes B0's cost by "
-                + ", ".join(
-                    f"<span class='k'>{x.split(' ', 1)[0]}</span> {x.split(' ', 1)[1]}"
-                    for x in words
-                )
-                + ".</p>",
+                (
+                    "<p>Three reviewers said the same thing: when a clip of ours takes a seller's lots, "
+                    "the real orders that seller filled in history should still stand in the book, and "
+                    "the price path after it is not history's. The replay now has that as a stress, in two "
+                    "forms, inside each fill world. For a 50k order with 30 minutes B2 changes B0's cost "
+                    f"by {said}.</p>"
+                ),
                 fc[0],
                 (
                     "Kind world: every order that arrives at a lone quote trades with it. Central: with a "
@@ -724,8 +721,9 @@ def build(out: Path) -> None:
                 "Orders that know something",
                 (
                     "<p>The replay's orders arrive at random. Here the same orders are re-weighted so that "
-                    "the side agrees with the next five minutes' move more often. Past about 60% the "
-                    "cautious mode is cheaper; giving B2 less time does not help as much.</p>"
+                    "the side agrees with the next five minutes' move more often. Past about 60% (two in "
+                    "three as replayed) the desk's rule is cheaper for a large order; giving B2 less "
+                    "time does not help.</p>"
                 ),
                 fi,
                 "A what-if on the same replays, not a model of informed orders.",
@@ -764,7 +762,7 @@ table.g td {{ border-top: 1px solid var(--rule); padding: 8px 10px; vertical-ali
 </style></head><body><main>
 <h1>One execution rule, small to large</h1>
 <p class="lede">What should an order do, whatever its size and however long it may take? The complete
-rule (B2), a cautious mode for large orders (B0C), and how much of the result rests on the replay.
+rule (B2), when to keep the desk's own rule instead, and how much of the result rests on the replay.
 Costs are ticks a lot against the weighted mid at arrival; lower is better. A sell order is
 mirrored.</p>
 {answer}
@@ -773,7 +771,7 @@ mirrored.</p>
 <table class="g"><tr><td></td><td style="color:{MUTED}">Evidence</td><td style="color:{MUTED}">Claim</td></tr>{grades}</table>
 </section>
 <footer>B0 = the desk's rule; B1 = B0 without the imbalance cross, resting one tick inside a wide spread;
-B2 and B0C: <code>ustexec.rules</code>. The replay does not see other traders' reaction beyond the stress shown
+B2: <code>ustexec.rules</code>. The replay does not see other traders' reaction beyond the stress shown
 here, orders implied from spread books, or what the desk's orders know. Full account:
 <code>research/STRATEGY_2026-12-14.md</code>. Page: <code>scripts/playbook_page.py</code>.</footer>
 </main></body></html>"""

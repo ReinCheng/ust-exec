@@ -112,6 +112,8 @@ large_cap_dev.py).
            have been read four times and are refused.
   verdict  <folder>             the registered statistics of every final cell in a folder
   trials   <date> <folder>...   ledger rows for research/trials.csv, one per cell and rule (csv)
+  relabel  <final cell>...      bring a final cell replayed before 2026-12-14 15:00 to the final
+                                definition of B2 and B0C (see ``relabel``)
 """
 
 from __future__ import annotations
@@ -139,7 +141,6 @@ from ustexec.rules import (
     TICK,
     b0c,
     b2,
-    b2_clip,
     rule,
 )
 from ustexec.sim import Policy, run
@@ -366,17 +367,18 @@ def policies(root: str, world: str, family: str, size_k: float = 0.0) -> list[Po
                         )
     elif family == "final":  # the complete rule and the cautious mode, by time allowed
         lots = lots_for(root, size_k)
-        clipped = lots > B2_WHOLE * b2_clip(root)
         capped = lots > B2_WHOLE * lots_for(root, B0C_CLIP_K)
         for d in FINAL_S:
             add(b0, "B0", d)
             add(b1, "B1", d)
-            add(b2(root, lots, d, base_world), "B2", d, **kw)
+            rule2 = b2(root, lots, d, base_world)
+            add(rule2, "B2", d, **kw)
             if capped:
                 add(b0c(root, lots, d, base_world), "B0C", d, **kw)
             if d not in STRESS_S or root in PRORATA:
                 continue
-            if clipped and d > 45:  # the variant that waits 5 ms before it decides the next clip
+            clipped = rule2.slice_lots > 0
+            if clipped:  # the variant that waits 5 ms before it decides the next clip
                 wait = {"reload_ms": B2_RELOAD_MS}
                 add(b2(root, lots, d, base_world), "B2w", d, **wait, **kw)
                 add(b2(root, lots, d, base_world), "B2wv", d, conserve=2, **wait, **kw)
@@ -600,14 +602,13 @@ HYPOTHESES = (
     ("H1", "final_RK_50k", "B2v", "B0", 1800, -0.015),
     ("H2", "final_RK_25k", "B2v", "B0", 1800, -0.0075),
     ("H3", "final_RK_10k", "B2v", "B0", 1800, -0.0025),
-    ("H4", "final_RK_50k", "B0Cv", "B0", 1800, -0.003),
 )
 
 
 def registered(folder: Path) -> None:
-    """The four registered hypotheses with their pass conditions: the 95% day-bootstrap interval
+    """The three registered hypotheses with their pass conditions: the 95% day-bootstrap interval
     of the paired difference below zero, the exact one-sided sign-flip p by day below 0.05 after
-    Holm's adjustment over the four, and the mean below the minimum meaningful effect."""
+    Holm's adjustment over the three, and the mean below the minimum meaningful effect."""
     rows = []
     for name, cell, rule_, base, allowed, mme in HYPOTHESES:
         path = folder / f"{cell}.parquet"
@@ -926,6 +927,54 @@ def sources(path: Path) -> None:
     print(share.loc[order].round(2 if "reuse" in share else 1).to_string())
 
 
+def relabel(path: Path) -> None:
+    """Bring a final cell replayed before 2026-12-14 15:00 to the final definition of B2 and B0C.
+
+    Before then, B2 clipped a large order from 45 s on and B0C capped one from 45 s on (the second
+    was changed at 14:00). Now a large order with more than 45 s and less than 5 minutes is
+    worked by B0 under B2's name, and B0C with 45 s or less is B0. Where the policy of the new
+    definition is B0's (checked here field by field), its column is B0's column of the same
+    replay, renamed: the same policy on the same orders in the same run gives the same result.
+    The stressed and waiting variants of B2 at those times are dropped (B2 does not clip there).
+    The old file is kept in ``old/`` beside the cell."""
+    family, world, rest = path.stem.split("_", 2)
+    if family != "final":
+        raise ValueError("final cells only")
+    size_k = float(rest.split("k")[0])
+    roots = sorted(pd.read_parquet(path, columns=["root"])["root"].unique())
+    df = pd.read_parquet(path)
+    df["rule"] = df["rule"].astype(str)
+    swap: set[str] = set()
+    drop: set[str] = set()
+    for root in roots:
+        new = {p.name: p for p in policies(str(root), world, "final", size_k)}
+        b0 = {k: v for k, v in new.items() if k.startswith("B0@")}
+        for d in FINAL_S:
+            for name in ("B2", "B0C"):
+                pol = new.get(f"{name}@{d}")
+                if pol is None:
+                    continue
+                if dataclasses.replace(pol, name=f"B0@{d}") == b0[f"B0@{d}"]:
+                    swap.add(f"{name}@{d}")
+            for tag in ("l", "v", "w", "wv"):
+                if f"B2{tag}@{d}" not in new:
+                    drop.add(f"B2{tag}@{d}")
+    old = path.parent / "old"
+    old.mkdir(exist_ok=True)
+    if not (old / path.name).exists():
+        (old / path.name).write_bytes(path.read_bytes())
+    keep = df[~df["rule"].isin(swap | drop)]
+    parts = [keep]
+    for c in sorted(swap):
+        b = df[df["rule"] == f"B0@{c.split('@')[1]}"].copy()
+        b["rule"] = c
+        parts.append(b)
+    out = pd.concat(parts, ignore_index=True)
+    out["rule"] = out["rule"].astype("category")
+    out.to_parquet(path)
+    print(f"{path.name}: {sorted(swap)} now B0's columns; dropped {sorted(drop & set(df['rule']))}")
+
+
 def trials(folders: list[Path], date: str) -> None:
     """One ledger row (research/trials.csv) per stored cell and rule, failures included, as csv
     on standard output. A stop variant is logged only as its difference to the same rule with no
@@ -998,6 +1047,10 @@ def main(argv: list[str]) -> int:
         return 0
     if len(argv) == 5 and argv[0] == "ladder":
         ladder(Path(argv[1]), argv[2], int(argv[3]), argv[4].split(","))
+        return 0
+    if len(argv) >= 2 and argv[0] == "relabel":
+        for a in argv[1:]:
+            relabel(Path(a))
         return 0
     if len(argv) == 6 and argv[0] == "matrix":
         matrix(Path(argv[1]), argv[2], float(argv[3]), int(argv[4]), argv[5].split(","))

@@ -1,0 +1,83 @@
+# Pre-registration: the complete rule (B2) for large orders, on fresh sessions
+
+Written 2026-12-14, before any session after 2026-12-11 exists in the data folder (the newest
+order-book file there is 2026-12-11). One read, rule and code frozen at the commit of this file,
+nothing tuned afterwards. The rule and how it was chosen: `research/STRATEGY_2026-12-14.md`.
+
+## Rules (code at the commit of this file)
+
+- **B2** = `ustexec.rules.b2`: B1 with crossing by time left (B0's threshold from 45 s left,
+  minus 0.1 from 20 s, minus 0.2 from 5 s, sweep at the deadline); an order above 7.5k of DV01
+  with 5 minutes or more shows 5k clips, the next joining the touch as a new order when the last
+  one has filled, with a pace that ends at 80% of the time allowed in 20-second turns; such an
+  order with more than 45 s and less than 5 minutes is worked by B0. The desk's stop.
+- **References**: B0 (the desk's rule) and B1, both with `timer=True`.
+- **Stressed versions**: B2v is B2 replayed with traded volume conserved and the level holding
+  (`Policy.conserve = 2`); B2l with the lag form (`conserve = 1`).
+- **Reported only**: B2w and B2wv (B2 that decides the next clip 5 ms after the last one
+  filled, as replayed and conserved); B0C (B0 with a 10k cap), tested and not recommended.
+
+All come from the `final` family of `scripts/playbook.py`; every rule sweeps what is left at its
+deadline.
+
+## Sample
+
+Every full session from 2026-12-14 to 2027-01-15, without 2026-12-24 to 2027-01-01: 18 sessions,
+the window of `PREREG_TIME_LEFT_2026-12-13.md` (that registration covers small orders and is read
+separately).
+
+- The 13 test days of 2026-11-23 to 2026-12-11 have been read four times and are not used; the
+  runner refuses every day up to 2026-12-11 for this read (`LAST_USED_DAY`).
+- The data is not in the folder. A pull needs the owner's approval after a quote (`AGENTS.md`
+  rule 2); none has been requested.
+- If the owner approves a shorter window, its list of days is written into this file before the
+  first replay and no day is dropped afterwards. With fewer than 10 sessions the read is not made.
+
+## Replay and statistic
+
+```bash
+# the sessions, one per line, written once the data exists and before the replay
+cat runs/fresh_days.txt
+uv run --locked python scripts/playbook.py prereg runs/prereg_strategy_fresh fresh
+uv run --locked python scripts/playbook.py verdict runs/prereg_strategy_fresh
+```
+
+- As on the development days: a buy and a sell every two minutes from 08:00 to 14:56 New York
+  with up to two minutes of jitter (seed 2); ZN, ZF, ZB, UB; 1 ms latency on the exchange clock;
+  timed decisions at the first event at or after their time; exact wake-ups; fill records of an
+  aggressor's own order skipped.
+- Cells: 50k, 25k and 10k of DV01 in the central fill world (RK); 50k in the harsh (R0), kind
+  (full) and prints-only (PR) worlds. Time allowed 30 s, 1, 2, 5, 15 and 30 minutes.
+- Cost: side x (average fill price - weighted mid at arrival), ticks a lot, positive = worse.
+  Orders pooled with equal weight.
+- Interval: 95%, 4,000 resamples of whole days, seed 0 (`boot`). p: exact one-sided sign flip of
+  the day means (`sign_p`). Holm's adjustment over H1 to H3.
+
+## Hypotheses and pass conditions
+
+Each is "B2 costs less than B0 on the same orders, with traded volume conserved (level holding),
+central fill world, 30 minutes allowed". Pass: the interval entirely below zero, the
+Holm-adjusted p below 0.05, and the mean below the minimum meaningful effect (about a third of the
+development estimate). Development values (17 days, `playbook.py verdict runs/playbook2`):
+
+| | Cell | Difference | Minimum meaningful effect | Development |
+|---|---|---|---:|---:|
+| **H1** (primary) | 50k | B2v - B0 | -0.015 | -0.0536 [-0.0591, -0.0485], p 0.00001 |
+| H2 | 25k | B2v - B0 | -0.0075 | -0.0228 [-0.0273, -0.0180], p 0.00001 |
+| H3 | 10k | B2v - B0 | -0.0025 | -0.0067 [-0.0101, -0.0031], p 0.0019 |
+
+Reported with no verdict: the same differences as replayed and in the lag form; at 5 and 15
+minutes; in the R0, full and PR cells; the half-cost gap G = mean(B2 - B0/2) as replayed and
+conserved (development, 50k, 30 min: -0.0185 [-0.0235, -0.0141] as replayed, +0.0176 conserved:
+the half-cost claim is not expected to hold with volume conserved); B2 - B1; B2w - B2; B0C - B0;
+by contract; shares of orders two ticks or worse, the mean of the worst 5%, mean and
+90th-percentile seconds. Disclosed in advance: in the harsh world with volume conserved, B2 was
+dearer than B0 with 5 minutes on the development days (50k: +0.0162 [+0.0076, +0.0255]).
+
+## What a pass would and would not mean
+
+A pass says that on sessions the rule was not chosen on, the replay ranks it the same way, with
+traded volume conserved. It does not say what it saves live: the replay does not model other
+traders' reaction to the order, anyone learning the clip pattern, orders implied from spread
+books, self-match prevention, message limits or fees, and the fill world is a model. Only the
+desk's own split test can measure that (`STRATEGY_2026-12-14.md` section 11).

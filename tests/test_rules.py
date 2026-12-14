@@ -45,10 +45,24 @@ def test_b2_clips_and_paces_a_large_order(desk: tuple[float, float]) -> None:
     assert p.pace_s == rules.B2_PACE * 600.0 and p.pace_turn_s == rules.B2_TURN_S
     assert p.cross_stages == rules.b2("ZF", 1, 600.0, "full").cross_stages
     assert rules.b2("ZF", int(rules.B2_WHOLE * clip) + 1, 600.0, "full").slice_lots == clip
+    assert rules.b2("ZF", 10 * clip, rules.B2_CLIP_FROM_S, "full").slice_lots == clip
     # with the crossing window open from the start there is nothing to hide: one child
     short = rules.b2("ZF", 10 * clip, rules.B2_CLIP_MIN_S, "full")
-    assert short.slice_lots == 0 and short.pace_s == 0.0 and short.reload_ms == 0.0
-    assert rules.b2("ZF", 10 * clip, rules.B2_CLIP_MIN_S + 1, "full").slice_lots == clip
+    assert short.slice_lots == 0 and short.pace_s == 0.0 and short.cross_stages == p.cross_stages
+
+
+def test_b2_is_the_desk_rule_for_a_large_order_with_a_few_minutes(
+    desk: tuple[float, float],
+) -> None:
+    import dataclasses
+
+    clip = rules.b2_clip("ZN")
+    for allowed in (rules.B2_CLIP_MIN_S + 1, 120.0, rules.B2_CLIP_FROM_S - 1):
+        p = rules.b2("ZN", 10 * clip, allowed, "RK")
+        b0 = dataclasses.replace(rules.rule("B0", "ZN", "RK"), timer=True, horizon_s=allowed)
+        assert p.name == "B2" and dataclasses.replace(p, name="B0") == b0
+    # a small order with the same time is B2 proper
+    assert rules.b2("ZN", clip, 120.0, "RK").theta == 1.01
 
 
 def test_b0c_is_the_desk_rule_with_a_display_cap(desk: tuple[float, float]) -> None:

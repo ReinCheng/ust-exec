@@ -117,6 +117,10 @@ def rule(name: str, root: str, world: str = "RK") -> Policy:
 B2_CLIP_K = 5.0  # shown at one time: at most this much DV01, in USD 1,000
 B2_WHOLE = 1.5  # an order of at most this many clips is shown whole
 B2_CLIP_MIN_S = 45.0  # ... and so is any order with this much time or less (it may cross at once)
+# A larger order clips only with this much time or more. Between B2_CLIP_MIN_S and this it is
+# worked by the desk's rule (B0): with traded volume conserved, clips saved nothing there in the
+# central fill world and cost more than B0 in the harsh one (STRATEGY_2026-12-14.md, 5.3).
+B2_CLIP_FROM_S = 300.0
 B2_PACE = 0.8  # a clipped order aims to be done after this share of the time allowed
 B2_TURN_S = 20.0  # one turn of the pace: about the time one clip takes
 # A variant, not part of B2 (B2w in scripts/playbook.py): decide the next clip this long after the
@@ -124,7 +128,7 @@ B2_TURN_S = 20.0  # one turn of the pace: about the time one clip takes
 # with 5 minutes and in the harsh world (research/STRATEGY_2026-12-14.md, section 5.4).
 B2_RELOAD_MS = 5.0
 B2_STAGES = ((45.0, 0.0), (20.0, -0.1), (5.0, -0.2))  # seconds left: B0's threshold plus this
-B0C_CLIP_K = 10.0  # the cautious mode: B0 showing at most this much DV01 at a time
+B0C_CLIP_K = 10.0  # B0C: B0 showing at most this much DV01 at a time (tested, not recommended)
 
 
 def b2_clip(root: str) -> int:
@@ -139,12 +143,20 @@ def b2(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
     once, never cross on imbalance, the desk's stop) with these additions:
     - crossing by time left: B0's imbalance cross is switched on for the last 45 s only, with a
       lower threshold in the last 20 s and the last 5 s; what is left at the deadline is swept;
-    - clips: an order larger than B2_WHOLE clips that has more than B2_CLIP_MIN_S seconds shows
+    - clips: an order larger than B2_WHOLE clips that has B2_CLIP_FROM_S seconds or more shows
       one clip at a time; when a clip has filled, the next one joins the touch as a new order;
     - pace: the clip grows to the remainder divided by the turns left when the order falls behind
       an even pace that ends at B2_PACE of the time allowed; a child placed after that time shows
       everything.
+    Such an order with more than B2_CLIP_MIN_S and less than B2_CLIP_FROM_S seconds is worked by
+    the desk's rule (B0) as it is.
     """
+    clip = b2_clip(root)
+    large = lots > B2_WHOLE * clip
+    if large and B2_CLIP_MIN_S < allowed_s < B2_CLIP_FROM_S:
+        return dataclasses.replace(
+            rule("B0", root, world), name="B2", timer=True, horizon_s=float(allowed_s)
+        )
     theta, _ = desk_b0()
     changes: dict[str, Any] = {
         "name": "B2",
@@ -152,8 +164,7 @@ def b2(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
         "horizon_s": float(allowed_s),
         "cross_stages": tuple((left, 0.0, theta + add) for left, add in B2_STAGES),
     }
-    clip = b2_clip(root)
-    if lots > B2_WHOLE * clip and allowed_s > B2_CLIP_MIN_S:
+    if large and allowed_s >= B2_CLIP_FROM_S:
         changes |= {
             "slice_lots": clip,
             "pace_s": B2_PACE * float(allowed_s),
@@ -163,10 +174,11 @@ def b2(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
 
 
 def b0c(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
-    """B0C, the cautious mode for a large order: the desk's own rule (B0, with its imbalance cross
-    and its stop), showing at most B0C_CLIP_K of DV01 at a time. An order of at most B2_WHOLE such
-    clips, or with B2_CLIP_MIN_S seconds or less, is plain B0. The cross takes everything that is
-    left, shown or not."""
+    """B0C: the desk's own rule (B0, with its imbalance cross and its stop), showing at most
+    B0C_CLIP_K of DV01 at a time. An order of at most B2_WHOLE such clips, or with B2_CLIP_MIN_S
+    seconds or less, is plain B0. The cross takes everything that is left, shown or not. Tested as
+    a cautious mode for large orders and NOT recommended: with traded volume conserved it is B0
+    within about 5% either way (STRATEGY_2026-12-14.md, 5.7)."""
     changes: dict[str, Any] = {"name": "B0C", "timer": True, "horizon_s": float(allowed_s)}
     clip = max(1, round(B0C_CLIP_K * 1000 / DV01_USD[root]))
     if lots > B2_WHOLE * clip and allowed_s > B2_CLIP_MIN_S:
