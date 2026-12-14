@@ -804,3 +804,65 @@ def test_lone_adverse_fills_a_lone_quote_only_when_the_next_move_is_against_it()
         up, T, [(3_000_000, True, 30)], pols, latency_ns=500_000, next_dir=next_mid_dir(up)
     )
     assert adv.rem == 30 and full.rem == 0
+
+
+def _steady(n: int, bid: int, ask: int) -> np.ndarray:
+    """``bid`` lots bid at 1000 and ``ask`` offered at 1100; then one lot joins and leaves the bid
+    in turn, n rows, so the touch changes every millisecond and the rule decides each time."""
+    pulse = [("A" if i % 2 == 0 else "C", "B", 100 + i // 2, 1000, 1) for i in range(n)]
+    return recs([("A", "B", 1, 1000, bid), ("A", "A", 3, 1100, ask), *pulse])
+
+
+def test_cross_stage_crosses_only_when_little_time_is_left() -> None:
+    # Own-side share at least 90 / 95 = 0.947 all along; 10 ms allowed. The plain rule waits for the
+    # deadline sweep; with a threshold of 0.85 for the last 4 ms the order lifts the ask then.
+    stream = _steady(20, 90, 5)
+    wait = Policy("wait", theta=1.01, stop_ticks=1e9, horizon_s=0.010)
+    stage = ((0.004, 0.0, 0.85),)
+    late = Policy("late", theta=1.01, stop_ticks=1e9, horizon_s=0.010, cross_stages=stage)
+    a, b = run(stream, T, [(2_000_000, True, 3)], [wait, late], 500_000)
+    assert a.rem == 0 and a.timed_out and a.n_ioc == 0
+    assert b.rem == 0 and not b.timed_out and b.n_ioc == 1 and b.cash / 3 == 11.0
+    assert 6_000_000 <= b.t_done - b.t_arr < 8_000_000 < a.t_done - a.t_arr
+
+
+def test_cross_stages_use_the_lowest_active_threshold() -> None:
+    # Own-side share about 0.8 all along: below 0.85, above 0.75.
+    stream = _steady(20, 80, 20)
+    high, low = (0.008, 0.0, 0.85), (0.003, 0.0, 0.75)
+    two = Policy("two", theta=1.01, stop_ticks=1e9, horizon_s=0.010, cross_stages=(high, low))
+    one = Policy("one", theta=1.01, stop_ticks=1e9, horizon_s=0.010, cross_stages=(high,))
+    a, b = run(stream, T, [(2_000_000, True, 3)], [two, one], 500_000)
+    assert a.n_ioc == 1 and not a.timed_out and 7_000_000 <= a.t_done - a.t_arr < 9_000_000
+    assert b.n_ioc == 0 and b.timed_out
+
+
+def test_cross_stage_can_wait_for_time_since_arrival() -> None:
+    # Share 0.947 from the start; a stage with no limit on the time left that opens 5 ms after
+    # arrival crosses then, long before the 1 s deadline.
+    stream = _steady(20, 90, 5)
+    pol = Policy(
+        "after", theta=1.01, stop_ticks=1e9, horizon_s=1.0, cross_stages=((1e9, 0.005, 0.85),)
+    )
+    (o,) = run(stream, T, [(2_000_000, True, 3)], [pol], 500_000)
+    assert o.n_ioc == 1 and not o.timed_out and 5_000_000 <= o.t_done - o.t_arr < 7_000_000
+
+
+def test_timer_takes_timed_decisions_without_waiting_for_the_book_to_change() -> None:
+    # The top of the book never changes after the order joins (clock rows only). Without the timer
+    # no decision is taken again, so the 10 ms deadline passes unnoticed; with it the order is swept
+    # at the first event after the deadline, and a stage that opens 4 ms before the deadline
+    # crosses then (own-side share 0.947 against a threshold of 0.85).
+    stream = recs([("A", "B", 1, 1000, 90), ("A", "A", 3, 1100, 5), *[("N", "N", 0, 0, 0)] * 20])
+    late = ((0.004, 0.0, 0.85),)
+    base = Policy("idle", theta=1.01, stop_ticks=1e9, horizon_s=0.010)
+    swept = Policy("swept", theta=1.01, stop_ticks=1e9, horizon_s=0.010, timer=True)
+    staged = Policy(
+        "staged", theta=1.01, stop_ticks=1e9, horizon_s=0.010, timer=True, cross_stages=late
+    )
+    (a,) = run(stream, T, [(2_000_000, True, 3)], [base], 500_000)  # alone: a wake-up is shared
+    b, c = run(stream, T, [(2_000_000, True, 3)], [swept, staged], 500_000)
+    assert a.rem == 3 and not a.timed_out
+    assert b.rem == 0 and b.timed_out and 10_000_000 <= b.t_done - b.t_arr <= 11_000_000
+    assert c.rem == 0 and not c.timed_out and c.n_ioc == 1
+    assert 6_000_000 <= c.t_done - c.t_arr <= 7_000_000

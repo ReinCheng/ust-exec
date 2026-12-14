@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""Crossing by time left: one rule that takes the time allowed as an input.
+
+The rule works as B1 (rest at the touch, one tick inside a wide spread, no cross on imbalance)
+while more than ``left_s`` seconds remain, then crosses when the own-side share of the touch
+reaches a threshold, and sweeps the remainder at the deadline as every rule here does. The
+threshold is B0's, or B0's minus 0.1 or 0.2 (`k` = 0, 1, 2); the value itself stays private.
+With a deadline shorter than ``left_s`` the rule crosses from the start.
+
+  run    replay the grid on the development days (four FIFO contracts, 1k-5k DV01)
+  table  cost by rule and deadline, the one setting chosen for every deadline, and its saving
+         against B0 and B1 with the setting chosen on other days (leave one day out)
+
+Second grid, after the first showed that both the time left and the time since arrival matter:
+schedules of up to three stages (`Policy.cross_stages`), central fill world, 1k and 2.5k DV01,
+with `Policy.timer` on for every rule, B0 and B1 included (timed decisions are taken at the
+first exchange event after their time; in the first grid they waited for the top of the book to
+change, and one rule's wake-up also woke the others replayed with it).
+A schedule crosses at B0's threshold when at most `main` seconds are left or once `after` seconds
+have passed since arrival, and at B0's threshold minus 0.1 in the last `urgent` seconds.
+
+  run2   replay the schedules
+  table2 cost of every schedule by deadline, the effect of each of its three numbers, the choice
+         made on one half of the days applied to the other half
+
+Usage:
+  uv run --locked python scripts/time_left.py run runs/time_left/grid.parquet
+  uv run --locked python scripts/time_left.py table runs/time_left/grid.parquet
+  uv run --locked python scripts/time_left.py run2 runs/time_left/stages.parquet
+  uv run --locked python scripts/time_left.py table2 runs/time_left/stages.parquet
+
+Arrivals are those of the stored references (seed 2, 300 s jitter). Cost is against the weighted
+mid at arrival, in ticks an order. Intervals resample days (2,000 draws, one seed), equal weight
+across contracts. Development days only: nothing here is a confirmation.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import sys
+from concurrent.futures import ProcessPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from replay_b0 import arrivals
+
+from ustexec.lifetime import dev_days, lots_for
+from ustexec.mbo import load_day
+from ustexec.rules import TICK, rule
+from ustexec.sim import Policy, VOrder, run
+
+ROOTS = ("ZN", "ZF", "ZB", "UB")
+WORLDS = ("RK", "R0")
+DEADLINES_S = (10, 20, 30, 45, 60, 90, 120, 300)
+LEFT_S = (10, 20, 30, 45, 60, 90)
+STEPS = (0, 1, 2)  # threshold = B0's minus 0.1 * step
+SIZES_K = (1, 2.5, 5)
+URGENT_S = (0, 5, 10, 20)  # last seconds at B0's threshold minus 0.1 (0 = no such stage)
+MAIN_S = (20, 30, 45, 60)  # B0's threshold when at most this much time is left
+AFTER_S = (0, 15, 30, 60)  # ... or once this long has passed since arrival (0 = no such stage)
+SCHEDULES = [(u, m, a) for u in URGENT_S for m in MAIN_S for a in AFTER_S]
+WORLDS2 = ("RK",)
+SIZES2_K = (1, 2.5)
+KEY = ["root", "day", "t_arr", "is_buy", "size"]
+COLS = [*KEY, "world", "rule", "deadline_s", "cost_ticks", "dur_s", "timed_out", "n_ioc"]
+
+
+def _named(base: Policy, world: str, name: str, deadline_s: int, **changes: object) -> Policy:
+    return dataclasses.replace(
+        base, name=f"{world}|{name}|{deadline_s}", horizon_s=float(deadline_s), **changes
+    )
+
+
+def policies(root: str) -> list[Policy]:
+    out = []
+    for w in WORLDS:
+        b0, b1 = rule("B0", root, w), rule("B1", root, w)
+        for h in DEADLINES_S:
+            out += [_named(b0, w, "B0", h), _named(b1, w, "B1", h)]
+            for k in STEPS:
+                th = b0.theta - 0.1 * k
+                out.append(_named(b1, w, f"start_{k}", h, theta=th))
+                out += [
+                    _named(b1, w, f"left{left}_{k}", h, switch_s=float(h - left), switch_theta=th)
+                    for left in LEFT_S
+                    if left < h
+                ]
+    return out
+
+
+def stages(urgent: int, main: int, after: int) -> tuple[tuple[float, float, int], ...]:
+    """A schedule as stages (seconds left, seconds since arrival, threshold step)."""
+    out = [(float(main), 0.0, 0)]
+    if after:
+        out.append((1e9, float(after), 0))
+    if urgent:
+        out.append((float(urgent), 0.0, 1))
+    return tuple(out)
+
+
+def profile(schedule: tuple[int, int, int], deadline_s: int) -> tuple[int, ...]:
+    """The threshold step in force over the order's life under one deadline, in 2.5 s cells
+    (-1 = no crossing). Schedules with the same profile are the same rule under that deadline."""
+    out = []
+    for i in range(int(deadline_s / 2.5)):
+        since = 2.5 * (i + 0.5)
+        active = [
+            k
+            for left, after, k in stages(*schedule)
+            if deadline_s - since <= left and since >= after
+        ]
+        out.append(max(active) if active else -1)
+    return tuple(out)
+
+
+def schedule_rules(deadline_s: int) -> dict[tuple[int, int, int], str]:
+    """Rule name of every schedule under one deadline; equal profiles share a name."""
+    names: dict[tuple[int, ...], str] = {}
+    out = {}
+    for sch in SCHEDULES:
+        key = profile(sch, deadline_s)
+        out[sch] = names.setdefault(key, "s{}_{}_{}".format(*sch))
+    return out
+
+
+def policies2(root: str) -> list[Policy]:
+    out = []
+    for w in WORLDS2:
+        b0 = dataclasses.replace(rule("B0", root, w), timer=True)
+        b1 = dataclasses.replace(rule("B1", root, w), timer=True)
+        for h in DEADLINES_S:
+            out += [_named(b0, w, "B0", h), _named(b1, w, "B1", h)]
+            names = schedule_rules(h)
+            for sch in SCHEDULES:
+                if names[sch] != "s{}_{}_{}".format(*sch):
+                    continue  # the same rule as an earlier schedule under this deadline
+                st = tuple((left, after, b0.theta - 0.1 * k) for left, after, k in stages(*sch))
+                out.append(_named(b1, w, names[sch], h, cross_stages=st))
+    return out
+
+
+def _rows(day: str, root: str, orders: list[VOrder]) -> list[tuple[object, ...]]:
+    out: list[tuple[object, ...]] = []
+    for o in orders:
+        if not o.started or o.rem > 0:
+            continue
+        world, name, h = o.policy.name.split("|")
+        sign = 1.0 if o.is_buy else -1.0
+        cost = sign * (o.cash / o.total - o.micro0)
+        dur = (o.t_done - o.t_arr) / 1e9
+        out.append(
+            (root, day, o.t_arr, o.is_buy, o.total, world, name, int(h), cost, dur, o.timed_out)
+            + (o.n_ioc,)
+        )
+    return out
+
+
+def one(job: tuple[str, str, str, int]) -> str:
+    """Replay one contract-day and write it to its own file (skipped when it is already there)."""
+    day, root, folder, grid = job
+    part = Path(folder) / f"{day}_{root}.parquet"
+    if part.exists():
+        return part.name
+    recs = load_day(day, f"{root}.v.0").recs
+    lots = [lots_for(root, k) for k in (SIZES_K if grid == 1 else SIZES2_K)]
+    orders = run(
+        recs,
+        TICK[root],
+        arrivals(day, root, 5, 2, lots, 300.0),
+        policies(root) if grid == 1 else policies2(root),
+        latency_ns=1_000_000,
+    )
+    d = pd.DataFrame(_rows(day, root, orders), columns=COLS)
+    tmp = part.with_suffix(".tmp")
+    d.to_parquet(tmp)
+    tmp.rename(part)
+    return part.name
+
+
+def replay(out: Path, grid: int = 1) -> None:
+    """One file per contract-day under ``<out>.parts`` (a stopped run resumes), then one table."""
+    parts = out.with_suffix(".parts")
+    parts.mkdir(parents=True, exist_ok=True)
+    jobs = [(d, r, str(parts), grid) for d in dev_days() for r in ROOTS]
+    with ProcessPoolExecutor(12) as ex:
+        for name in ex.map(one, jobs):
+            print(name, flush=True)
+    res = pd.concat([pd.read_parquet(parts / f"{d}_{r}.parquet") for d, r, *_ in jobs])
+    for c in ("root", "day", "world", "rule"):
+        res[c] = res[c].astype("category")
+    res.reset_index(drop=True).to_parquet(out)
+
+
+def replay2(out: Path) -> None:
+    replay(out, grid=2)
+
+
+def setting_rule(left: int, step: int, deadline_s: int) -> str:
+    """The grid rule that a (time left, threshold step) setting is under one deadline."""
+    return f"left{left}_{step}" if left < deadline_s else f"start_{step}"
+
+
+SETTINGS = [(left, k) for k in STEPS for left in (*LEFT_S, max(DEADLINES_S))]
+
+
+def interval(v: np.ndarray) -> tuple[float, float, float]:
+    rng = np.random.default_rng(0)
+    bs = [rng.choice(v, len(v)).mean() for _ in range(2000)]
+    return float(v.mean()), float(np.percentile(bs, 2.5)), float(np.percentile(bs, 97.5))
+
+
+def fmt(v: np.ndarray) -> str:
+    m, lo, hi = interval(v)
+    return f"{m:+.4f} [{lo:+.4f}, {hi:+.4f}]"
+
+
+class Cells:
+    """Mean cost by day (equal weight across contracts) for every world, size, deadline and rule."""
+
+    def __init__(self, path: Path) -> None:
+        x = pd.read_parquet(path)
+        rank = x.groupby("root", observed=True)["size"].rank(method="dense")
+        x["k"] = rank.map(dict(enumerate(SIZES_K, 1)))
+        x["crossed"] = x["n_ioc"] > 0
+        keys = ["world", "k", "deadline_s", "rule", "day", "root"]
+        g = x.groupby(keys, observed=True)
+        c = g.agg(
+            cost=("cost_ticks", "mean"),
+            n=("cost_ticks", "size"),
+            dur=("dur_s", "mean"),
+            swept=("timed_out", "mean"),
+            crossed=("crossed", "mean"),
+        )
+        n = c["n"].unstack("rule")
+        if not n.dropna(how="all").eq(n.max(axis=1), axis=0).where(n.notna(), True).all().all():
+            raise SystemExit("orders do not pair across rules")
+        by_day = c.groupby(["world", "k", "deadline_s", "rule", "day"], observed=True).mean()
+        self.days = sorted(by_day.index.get_level_values("day").unique())
+        self.sizes = sorted(float(k) for k in by_day.index.get_level_values("k").unique())
+        self.cost = by_day["cost"].unstack("day")[self.days]
+        self.extra = by_day[["dur", "swept", "crossed"]].groupby(level=[0, 1, 2, 3]).mean()
+        self.orders = int(c["n"].groupby(level=["world", "k", "deadline_s", "rule"]).sum().max())
+
+    def v(self, world: str, k: float, deadline_s: int, name: str) -> np.ndarray:
+        return self.cost.loc[(world, k, deadline_s, name)].to_numpy(dtype=float)
+
+    def pooled(self, world: str, deadline_s: int, name: str) -> np.ndarray:
+        return np.mean([self.v(world, k, deadline_s, name) for k in self.sizes], axis=0)
+
+    def setting(self, world: str, left: int, step: int) -> np.ndarray:
+        """Days x deadlines: cost of one setting used under every deadline, sizes pooled."""
+        cols = [self.pooled(world, h, setting_rule(left, step, h)) for h in DEADLINES_S]
+        return np.array(cols).T
+
+
+def choose(c: Cells, world: str, keep: np.ndarray) -> tuple[int, int]:
+    """The setting with the lowest mean cost over the kept days, every deadline weighted the same."""
+    score = {s: c.setting(world, *s)[keep].mean() for s in SETTINGS}
+    return min(score, key=lambda s: score[s])
+
+
+def tables(path: Path) -> None:
+    c = Cells(path)
+    nd = len(c.days)
+    everything = np.ones(nd, dtype=bool)
+    print(f"{nd} days, {c.orders} orders in each cell; cost in ticks an order\n")
+    for w in WORLDS:
+        for step in STEPS:
+            print(
+                f"[{w}] mean cost, sizes pooled, threshold step {step} (B0's minus {step / 10:g})"
+            )
+            print("  time left at hand-over  " + "".join(f"{h:>9d}s" for h in DEADLINES_S))
+            for left in (*LEFT_S, max(DEADLINES_S)):
+                label = f"{left} s" if left < max(DEADLINES_S) else "from the start"
+                row = c.setting(w, left, step).mean(axis=0)
+                print(f"  {label:>22s}  " + "".join(f"{x:10.4f}" for x in row))
+        for name in ("B0", "B1"):
+            row = [c.pooled(w, h, name).mean() for h in DEADLINES_S]
+            print(f"  {name:>22s}  " + "".join(f"{x:10.4f}" for x in row))
+        print()
+    best = choose(c, "RK", everything)
+    print(f"setting chosen on all days (RK, every deadline weighted the same): {best}")
+    folds = [choose(c, "RK", np.arange(nd) != i) for i in range(nd)]
+    print("chosen with one day left out:", pd.Series(folds).value_counts().to_dict(), "\n")
+    for w in WORLDS:
+        print(f"[{w}] the setting chosen on the other days, against B0 and B1 (positive: cheaper)")
+        for k in SIZES_K:
+            for h in DEADLINES_S:
+                out = np.array(
+                    [c.v(w, k, h, setting_rule(*folds[i], h))[i] for i in range(nd)], dtype=float
+                )
+                b0, b1 = c.v(w, k, h, "B0"), c.v(w, k, h, "B1")
+                better = b0 if b0.mean() <= b1.mean() else b1
+                x = c.extra.loc[(w, k, h, setting_rule(*best, h))]
+                print(
+                    f"  {k:>4g}k {h:>4d} s  B0 {b0.mean():.4f}  B1 {b1.mean():.4f}  rule "
+                    f"{out.mean():.4f} | vs B0 {fmt(b0 - out)} | vs B1 {fmt(b1 - out)} | vs the "
+                    f"better {fmt(better - out)} | time {x['dur']:.1f} s, crossed "
+                    f"{x['crossed']:.0%}, swept {x['swept']:.0%}"
+                )
+        print()
+
+
+def tables2(path: Path) -> None:
+    c = Cells(path)
+    nd = len(c.days)
+    names = {h: schedule_rules(h) for h in DEADLINES_S}
+    head = "".join(f"{h:>8d}s" for h in DEADLINES_S) + "     mean"
+    print(f"{nd} days, {c.orders} orders in each cell; cost in ticks an order, sizes pooled\n")
+
+    worlds = [w for w in WORLDS if w in c.cost.index.get_level_values("world")]
+
+    def grid(world: str, name_of: dict[int, str]) -> np.ndarray:
+        """Days x deadlines, sizes pooled."""
+        return np.array([c.pooled(world, h, name_of[h]) for h in DEADLINES_S]).T
+
+    def line(label: str, m: np.ndarray) -> str:
+        row = m.mean(axis=0)
+        return f"  {label:>17s} " + "".join(f"{x:9.4f}" for x in row) + f"{row.mean():9.4f}"
+
+    cost = {
+        w: {sch: grid(w, {h: names[h][sch] for h in DEADLINES_S}) for sch in SCHEDULES}
+        for w in worlds
+    }
+    ref = {w: {n: grid(w, dict.fromkeys(DEADLINES_S, n)) for n in ("B0", "B1")} for w in worlds}
+    ranked = sorted(SCHEDULES, key=lambda sch: float(cost["RK"][sch].mean()))
+    for w in worlds:
+        print(f"[{w}] urgent/main/after" + head)
+        for n in ("B0", "B1"):
+            print(line(n, ref[w][n]))
+        for sch in ranked:
+            print(line("{}/{}/{}".format(*sch), cost[w][sch]))
+        print(f"[{w}] effect of each number (mean over the other two)")
+        for pos, label, values in (
+            (0, "urgent", URGENT_S),
+            (1, "main", MAIN_S),
+            (2, "after", AFTER_S),
+        ):
+            for v in values:
+                m = np.mean([cost[w][sch] for sch in SCHEDULES if sch[pos] == v], axis=0)
+                print(line(f"{label} {v}", m))
+        print()
+    best = ranked[0]
+    print(f"lowest mean cost on all days (RK): urgent/main/after = {best}")
+    halves = [np.arange(nd) % 2 == 0, np.arange(nd) % 2 == 1]
+    picks = [min(SCHEDULES, key=lambda sch: float(cost["RK"][sch][keep].mean())) for keep in halves]
+    for keep, pick in zip(halves, picks, strict=True):
+        print(
+            f"chosen on {int(keep.sum())} days, applied to the other {int((~keep).sum())}: {pick}"
+        )
+    for w in worlds:
+        out = np.empty((nd, len(DEADLINES_S)))
+        for keep, pick in zip(halves, picks, strict=True):
+            out[~keep] = cost[w][pick][~keep]
+        print(f"\n[{w}] saving by deadline (positive: cheaper), sizes pooled")
+        for label, m in (("chosen on the other half", out), (f"{best} on all days", cost[w][best])):
+            print(f"  {label}")
+            b0s, b1s = ref[w]["B0"], ref[w]["B1"]
+            for j, h in enumerate(DEADLINES_S):
+                b0, b1 = b0s[:, j], b1s[:, j]
+                better = b0 if b0.mean() <= b1.mean() else b1
+                print(
+                    f"    {h:>4d} s  B0 {b0.mean():.4f}  B1 {b1.mean():.4f}  rule "
+                    f"{m[:, j].mean():.4f} | vs B0 {fmt(b0 - m[:, j])} | vs B1 {fmt(b1 - m[:, j])} "
+                    f"| vs the better {fmt(better - m[:, j])}"
+                )
+            better_all = np.where(b0s.mean(axis=0) <= b1s.mean(axis=0), b0s, b1s)
+            print(
+                f"    all deadlines, vs the better of B0 and B1: {fmt((better_all - m).mean(axis=1))}"
+            )
+
+
+def main(argv: list[str]) -> int:
+    commands = {"run": replay, "table": tables, "run2": replay2, "table2": tables2}
+    if len(argv) != 2 or argv[0] not in commands:
+        print(__doc__)
+        return 2
+    commands[argv[0]](Path(argv[1]))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))

@@ -200,6 +200,18 @@ class Policy:
     short_q_wait_s: float = 10.0  # ... but join anyway after this long
     switch_moves: int = 0  # after this many adverse moves away from our price, switch to B0 mode
     switch_take: bool = False  # at switch_s, take the far touch + 1 tick instead of showing all
+    # Crossing by time (2026-12-13): stages (seconds left, seconds since arrival, threshold). A
+    # stage is active when the time left is at most its first number and the time since arrival is
+    # at least its second; the order crosses when the own-side share reaches the lowest threshold
+    # among the active stages (the rule's own theta when none is active). Time left = horizon_s
+    # minus the time since arrival, so one schedule serves every deadline. Replaces the imbalance
+    # trigger; like every decision it is taken when the top of the book changes.
+    cross_stages: tuple[tuple[float, float, float], ...] = ()
+    # Decisions are taken when the top of the book changes, so an action that is due at a set time
+    # (the deadline sweep, the hand-over at switch_s, a stage of cross_stages) waits for the next
+    # such change: about half a second at the median on these contracts, seconds in a quiet book.
+    # With timer=True it is taken at the first exchange event at or after its time instead.
+    timer: bool = False
     cancel_advances: bool = True  # STRESS when False: cancels ahead of us do not move us up
     absorb: bool = False  # STRESS: hidden size must first absorb sell flow at the first slice price
     fill_haircut: float = 1.0  # STRESS: credit only this fraction of each eligible print to us
@@ -295,6 +307,7 @@ class VOrder:
     away_t: int = 0  # when our side's best first moved away from our resting price
     chase_arm_t: int = 0
     wake_t: int = 0  # ask the scheduler to wake this order up at this time
+    clock_t: int = 0  # Policy.timer: the next time at which the rule's answer can change by itself
     took: dict[int, tuple[int, tuple[bool, int]]] = field(
         default_factory=dict
     )  # real oid -> (lots taken, level)
@@ -1295,6 +1308,14 @@ class Sim:
                 o.chase_arm_t = 0
         if o.switched:
             return imb >= p.switch_theta
+        if p.cross_stages:
+            since = ts - o.t_arr
+            left = int(p.horizon_s * 1e9) - since
+            th = p.theta
+            for left_s, after_s, theta in p.cross_stages:
+                if theta < th and left <= int(left_s * 1e9) and since >= int(after_s * 1e9):
+                    th = theta
+            return imb >= th
         if p.early_s > 0 and ts - o.t_arr < int(p.early_s * 1e9) and imb < p.early_theta:
             return False
         if p.confirm_ms > 0:
@@ -1357,7 +1378,23 @@ class Sim:
                     self.dirty, o.wake_t = True, 0
                 else:
                     nxt = min(nxt, o.wake_t)
+            if o.clock_t:
+                if o.clock_t <= ts:
+                    self.dirty = True  # a set time has come: decide after this event
+                else:
+                    nxt = min(nxt, o.clock_t)
         self.next_pend = nxt
+
+    def _clock(self, o: VOrder, ts: int) -> int:
+        """The first time after ``ts`` at which a rule with ``timer`` must decide again (0 = none)."""
+        p = o.policy
+        end = o.t_arr + int(p.horizon_s * 1e9)
+        marks = [end]
+        if p.switch_s > 0:
+            marks.append(o.t_arr + int(p.switch_s * 1e9))
+        for left_s, after_s, _ in p.cross_stages:
+            marks += [end - int(left_s * 1e9), o.t_arr + int(after_s * 1e9)]
+        return min((m for m in marks if m > ts), default=0)
 
     def step(self, ts: int, tob_changed: bool) -> None:
         self.now = ts
@@ -1395,6 +1432,10 @@ class Sim:
                     nxt = min(nxt, o.arm_t + int(o.policy.confirm_ms * 1e6))
                 if o.wake_t > ts:
                     nxt = min(nxt, o.wake_t)
+                if o.policy.timer:
+                    o.clock_t = self._clock(o, ts)
+                    if o.clock_t:
+                        nxt = min(nxt, o.clock_t)
             else:
                 o.t_done = ts
                 self._cancel_rest(o)
