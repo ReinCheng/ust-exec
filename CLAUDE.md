@@ -255,4 +255,6 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   sessions (MBO, 8 roots front+second) are USD 0 inside the plan's free depth window (33 days back
   on 12-14); a missed session ~USD 1.68/GB, ~USD 2.3-3.9 each. Plan: pull with ust-alpha's
   `databento_download.py --wave D` ($0 guard) after 12-23 and on 2027-01-16 (or weekly).
-  AWAITING the owner's approval of the pull; nothing pulled yet.
+  Owner approved WEEKLY pulls: app scheduled task `ust-weekly-data-pull` (Sundays ~10:30 NY) runs
+  `scripts/weekly_pull.sh` (waves D+B at $0, ust-alpha norm/flow, `scripts/fresh_status.py`). First
+  pull 2026-12-14: all $0, 0 of 18 sessions yet. Never write runs/fresh_days.txt before all 18 are in.

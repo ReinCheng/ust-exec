@@ -42,8 +42,20 @@ file immediately before sending it and refuses anything above USD 0 (`CostGuardE
 in ust-alpha's data folder, which ust-exec reads but never writes. The first session (2026-12-14)
 stays free until about 2027-01-15, so two pulls are enough: one after 2026-12-23 (sessions 12-14
 to 12-23) and one on 2027-01-16 (sessions 01-02 to 01-15). A weekly pull leaves more margin.
-After each pull the new days are listed in `runs/fresh_days.txt`; the registered replays run only
-once all 18 sessions are in (fewer than 10 means no read).
+After each pull `scripts/fresh_status.py` says which of the 18 sessions are in; `runs/fresh_days.txt`
+is written once, when all 18 are in, just before the registered replays (fewer than 10 means no
+read).
+
+## Decision (owner, 2026-12-14): pull weekly
+
+- `scripts/weekly_pull.sh` runs ust-alpha's download for the order book (wave D) and L1 (wave B),
+  ust-alpha's `data_build.py norm` and `flow` (the earlier weekly top-up did the same), then
+  `scripts/fresh_status.py` (read-only). Log: `ust-alpha/data/databento/topup_<UTC date>.log`.
+- It runs every Sunday morning (New York time) as a scheduled task of the owner's desktop app
+  (`ust-weekly-data-pull`), which replaces the earlier session-only weekly job. The task never
+  runs a replay, never writes `runs/fresh_days.txt`, never commits; it reports in a line or two.
+- The task runs only while the app is open and the Mac is awake; a run missed by more than seven
+  days is skipped. One missed Sunday is harmless (each day stays free for about 33 days).
 
 ## Not checked
 
