@@ -98,7 +98,7 @@ def test_tick_arrivals_keep_each_tick_once_as_pairs_after_it(
 def test_registered_reads_take_only_the_clock_or_the_registered_tick_mode() -> None:
     with pytest.raises(ValueError, match="clock or on move"):
         P.one(("20261214", "ZN", 1.0, "RK", "final", 2, 1000, True, "trade", 0.1))
-    with pytest.raises(SystemExit, match="time or move"):
+    with pytest.raises(SystemExit, match="time, move or move10"):
         P.prereg(Path("runs/never"), "fresh", "trade")
 
 

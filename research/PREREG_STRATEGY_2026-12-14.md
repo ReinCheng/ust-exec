@@ -114,3 +114,21 @@ cells, statistics, minimum meaningful effects.
    - The development values of the tick read are appended below when the development replays
      end, before any registered session is replayed. Appending them changes no hypothesis or
      condition.
+
+## Amendment 2 (2026-12-14 night, before any session after 2026-12-13 was replayed)
+
+**Development values of the tick read** (17 development days, `runs/playbook_tick/move`, the same
+`registered` statistics; no hypothesis or condition changes):
+
+| | Cell | Difference | Minimum meaningful effect | Development, mid-change ticks | Development, clock (above) |
+|---|---|---|---:|---:|---:|
+| H1m | 50k | B2v - B0 | -0.015 | -0.0611 [-0.0733, -0.0477], p 0.00001 | -0.0536 [-0.0591, -0.0485] |
+| H2m | 25k | B2v - B0 | -0.0075 | -0.0255 [-0.0323, -0.0187], p 0.00001 | -0.0228 [-0.0273, -0.0180] |
+| H3m | 10k | B2v - B0 | -0.0025 | -0.0071 [-0.0113, -0.0031], p 0.00092 | -0.0067 [-0.0101, -0.0031] |
+
+**A third read, reported with no verdict**: the same mid-change ticks plus a uniform 0-10 s delay
+(`move10`), for parents that come because the market moved but reach the market seconds later
+rather than within a millisecond; arriving exactly at the tick partly credits the order with the
+short queue of a level that has just formed (`research/ARRIVALS_2026-12-14.md` section 4).
+`playbook.py prereg runs/prereg_strategy_fresh_move10 fresh move10`. Its development values are
+appended below when its development cells end.

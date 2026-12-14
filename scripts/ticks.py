@@ -98,6 +98,9 @@ MODES = ("trade", "move", "trade10", "move10", "trade_mid")
 # The tick sampling of the registered fresh reads (amendments of 2026-12-14 to
 # PREREG_STRATEGY_2026-12-14.md and PREREG_TIME_LEFT_2026-12-13.md): every change of the mid.
 REGISTERED_TICK_MODE = "move"
+# Reported beside it with no verdict (amendment 2): the same mid changes plus a uniform 0-10 s delay,
+# for parents that reach the desk because the market moved but seconds later, not within 1 ms.
+REPORTED_TICK_MODE = "move10"
 
 
 def arrivals_on_ticks(

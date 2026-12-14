@@ -302,8 +302,8 @@ def replay4(out: Path) -> None:
 def prereg_run(out: Path, days_file: str, arr: str = "time") -> None:
     """The pre-registered replay on the days of ``days_file``; never on a test day. ``arr``: the
     clock (registered 2026-12-13) or the registered tick mode (amendment of 2026-12-14)."""
-    if arr not in ("time", "move"):
-        raise SystemExit("registered arrivals: time or move")
+    if arr not in ("time", "move", "move10"):
+        raise SystemExit("registered arrivals: time, move or move10 (reported only)")
     if days_file == "dev":
         days = list(dev_days())
     else:

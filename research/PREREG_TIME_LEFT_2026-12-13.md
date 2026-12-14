@@ -108,3 +108,22 @@ replays identically before and after the change), statistics, pass conditions.
    - The development values of the tick read (`prereg-run runs/time_left/prereg_dev_move.parquet
      dev move`, then `prereg-table`) are appended below before any registered session is
      replayed. Appending them changes no hypothesis or condition.
+
+## Amendment 2 (2026-12-14 night, before any session after 2026-12-13 was replayed)
+
+**Development values of the tick read** (`prereg-run runs/time_left/prereg_dev_move.parquet dev
+move`, then `prereg-table`; 17 days, 11,264 orders a cell; no hypothesis or condition changes):
+
+- **H1m** saving against B0, mean of 2, 5, 10 and 30 minutes: central +0.0123 [+0.0086, +0.0165]
+  (point estimates +0.0117, +0.0125, +0.0125, +0.0125); lower bound (R0) +0.0057 [+0.0017,
+  +0.0102]. Would pass.
+- **H2m** candidate minus B1, mean of 5, 10 and 30 minutes: +0.0000 [+0.0000, +0.0000] in both
+  worlds. Would pass.
+- **H3m** saving with 30 s and 60 s: against B0 +0.0037 [+0.0013, +0.0060] (+0.0012, +0.0062);
+  against B1 +0.0025 [-0.0013, +0.0072] (+0.0045, +0.0005). **Would fail**: the interval against
+  B1 reaches below zero. Disclosed here before the read: on mid-change ticks an order given a
+  minute or less is filled passively so often that the stages have little left to do.
+
+**A third read, reported with no verdict**: mid-change ticks plus a uniform 0-10 s delay
+(`prereg-run runs/time_left/prereg_new_move10.parquet <days file> move10`). Its development values
+are appended below when its development run ends.

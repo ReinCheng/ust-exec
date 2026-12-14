@@ -112,7 +112,7 @@ large_cap_dev.py).
   sources  <orders.parquet>
   ladder   <folder> <world> <allowed_s> <rule,rule,...>   one line per order size and rule
   matrix   <folder> <family prefix> <size_k> <allowed_s> <rule,rule,...>   one block per world
-  prereg   <folder> dev|fresh [arrivals=time|move]
+  prereg   <folder> dev|fresh [arrivals=time|move|move10]
            the final family (B0, B1, B2) in the registered cells; ``fresh``
            reads the sessions listed in runs/fresh_days.txt (all after 2026-12-11): once, and only
            after the registration file exists. The 13 test days of November 23 to December 11
@@ -136,12 +136,13 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from patience import NOX, ROOTS, STRICT
 from replay_b0 import arrivals
 from ticks import MODES as TICK_MODES
-from ticks import REGISTERED_TICK_MODE, arrivals_on_ticks, keep_rate
+from ticks import REGISTERED_TICK_MODE, REPORTED_TICK_MODE, arrivals_on_ticks, keep_rate
 
 from ustexec.lifetime import dev_days, lots_for
 from ustexec.mbo import REPO, load_day, load_event_ts
@@ -501,7 +502,7 @@ def one(job: Job) -> pd.DataFrame:
     day, root, size_k, world, family, every, lat_us, registered, arr, rate = job
     if day not in dev_days() and not (registered and day > LAST_USED_DAY):
         raise ValueError("development days, or registered fresh sessions, only")
-    if registered and arr not in ("time", REGISTERED_TICK_MODE):
+    if registered and arr not in ("time", REGISTERED_TICK_MODE, REPORTED_TICK_MODE):
         msg = f"the registered reads draw arrivals on the clock or on {REGISTERED_TICK_MODE} ticks"
         raise ValueError(msg)
     recs = load_day(day, f"{root}.v.0").recs
@@ -599,8 +600,10 @@ def prereg(folder: Path, which: str, arr: str = "time") -> None:
     test days of 2026-11-23 to 2026-12-11 are closed: they have been read four times. ``arr``:
     the clock (registered 2026-12-14) or the registered tick mode (amendment of 2026-12-14); each
     read has its own folder."""
-    if arr not in ("time", REGISTERED_TICK_MODE):
-        raise SystemExit(f"registered arrivals: time or {REGISTERED_TICK_MODE}")
+    if arr not in ("time", REGISTERED_TICK_MODE, REPORTED_TICK_MODE):
+        raise SystemExit(
+            f"registered arrivals: time, {REGISTERED_TICK_MODE} or {REPORTED_TICK_MODE}"
+        )
     if which == "dev":
         days = dev_days()
     elif which == "fresh":
@@ -1030,6 +1033,12 @@ def trials(folders: list[Path], date: str) -> None:
             family, world, rest = path.stem.split("_", 2)
             roots = "ZT" if rest.endswith("ZT") else "FIFO4"
             window = f"dev 17d, exchange clock, {'5 ms' if 'lat5000' in rest else '1 ms'}"
+            arr = "time"  # cells replayed before 2026-12-14 have no arrivals column: the clock
+            if "arr" in pq.read_schema(path).names:
+                arr = str(pd.read_parquet(path, columns=["arr"])["arr"].iloc[0])
+            prefix = "EXEC-PLAY" if arr == "time" else f"EXEC-ARR-{arr}"
+            if arr != "time":
+                window += f", arrivals on {arr} ticks"
             for c in w.columns:
                 name, allowed = c.split("@")
                 base = f"B0@{allowed}"
@@ -1053,7 +1062,7 @@ def trials(folders: list[Path], date: str) -> None:
                 out.writerow(
                     [
                         date,
-                        f"EXEC-PLAY-{path.stem}-{c}",
+                        f"{prefix}-{path.stem}-{c}",
                         roots,
                         window,
                         name,
