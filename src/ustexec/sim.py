@@ -12,6 +12,15 @@ Conservative fill rules (AGENTS.md rule 5):
   do not compete with each other and do not change the real book (no impact on others).
 - Decisions see the book at the last record of each exchange event (F_LAST); an action takes
   effect ``latency_ns`` later.
+
+Two clocks. By default everything runs on the receive clock (``ts_recv``): an action decided on an
+event received at R is placed before the first event received at or after R + latency. That is
+optimistic about queue position, because the feed publishes an event some time after the matching
+engine handled it (0.1-0.4 ms at the median, 1-3 ms in bursts), so real orders the engine had
+already sequenced by R + latency are put behind ours when their records are received later. With
+``run(ts_event=...)`` the book runs on the exchange clock (``ts_event``) instead: the same action
+is placed before the first event the ENGINE handled at or after R + latency, the decision still
+uses only what had been received by R (stream order), and nothing else changes.
 """
 
 from __future__ import annotations
@@ -198,6 +207,31 @@ class Policy:
     )
     short_q_mult: float = 0.0  # wait to join while our side's queue > max(50, short_q_mult * rem)
     short_q_wait_s: float = 10.0  # ... but join anyway after this long
+    # Fresh level (2026-12-13): at the first placement do not join the queue that is already there
+    # (an order at its back fills when the level breaks). Wait, not posted, until our side's best
+    # price steps toward the other side (a level that has just formed) or the spread opens
+    # (improve_wide then forms the level), and join that; join anyway after fresh_wait_s. 0 = off.
+    fresh_wait_s: float = 0.0
+    fresh_blind: bool = False  # placebo: wait fresh_wait_s without looking for a level, then join
+    # Hold through a one-tick move (2026-12-13, from Gemini Deep Research: "event-driven
+    # hysteresis"): when the other side's best steps one tick away from our resting order (the
+    # touch has moved, or the spread has opened), keep the order and its place for up to hyst_s
+    # seconds: until the market comes back, or moves a second tick away, or the time is up; then
+    # chase as usual. hyst_front > 0: after hyst_settle_ms, hold only while the lots ahead of us
+    # are at most hyst_front x the average touch size so far today. hyst_s = 0: off.
+    hyst_s: float = 0.0
+    hyst_front: float = 0.0
+    hyst_settle_ms: float = 50.0
+    # hyst_imb > 0: after hyst_settle_ms, give the hold up once our side's share of the touch is at
+    # least this (the book now leans against the order: the market is likely to step away again).
+    hyst_imb: float = 0.0
+    # hyst_n > 0: after this many holds that failed (the market went a second tick away, or stayed
+    # away for hyst_s) the order chases as usual: it does not lag a trend one tick at every step.
+    hyst_n: int = 0
+    # Which one-tick moves are held (0 = both): 1 = only while our price is still the best on our
+    # side (the spread opened in front of the order), 2 = only once our side's best has moved a
+    # tick away as well (the touch left the order behind). Splits the hold's effect in two.
+    hyst_kind: int = 0
     switch_moves: int = 0  # after this many adverse moves away from our price, switch to B0 mode
     switch_take: bool = False  # at switch_s, take the far touch + 1 tick instead of showing all
     # Crossing by time (2026-12-13): stages (seconds left, seconds since arrival, threshold). A
@@ -235,6 +269,9 @@ class Policy:
     lone_adverse: bool = False
     crossadd_credit: float = 1.0  # STRESS: share of a crossing add credited to a lone resting order
     tt_needs_front: bool = False  # STRESS: no trade-through credit while orders remain ahead of us
+    # STRESS: no credit from an order that arrives at our price while real orders are still counted
+    # ahead of us there (inside an exchange event the feed can show the arrival before the removals)
+    lone_needs_front: bool = False
     behind_imb: float = -1.0  # rest one tick behind when our side's touch share <= behind_imb
     # rest one tick behind at the first join when the mid moved less than behind_move_ms ago (0 = off)
     behind_move_ms: float = 0.0
@@ -305,6 +342,8 @@ class VOrder:
     src: dict[str, int] = field(default_factory=dict)  # filled lots by source
     moves_since_fill: int = 0
     away_t: int = 0  # when our side's best first moved away from our resting price
+    hyst_t: int = 0  # hyst_s: when the market first stood one tick away from our resting order
+    hyst_fail: int = 0  # hyst_n: holds that ended with the market further away or out of time
     chase_arm_t: int = 0
     wake_t: int = 0  # ask the scheduler to wake this order up at this time
     clock_t: int = 0  # Policy.timer: the next time at which the rule's answer can change by itself
@@ -328,6 +367,15 @@ class VOrder:
     cf: dict[int, int] = field(default_factory=dict)  # K conserve: lots an order ahead keeps
     acc_hc: float = 0.0  # fractional haircut credit carried between prints
     behind_done: bool = False  # stepped up from behind: do not go behind again
+    fresh_px: int = 0  # fresh_wait_s: our side's best price at the last decision while waiting
+    fresh_far: int = 0  # ... and the other side's
+    fresh_vac: int = 0  # ... and the price the other side last gave up (0 = none)
+    # Diagnostics (no effect on the replay): queue and level at the first rest, and lots credited
+    # by a crossing add or a trade-through while real lots were still ahead of the order
+    ahead0: int = -1
+    level0: int = -1
+    lone_behind: int = 0
+    thru_behind: int = 0
     abs_px: int = 0  # absorb stress: price of the first passive slice fill
     abs_debt: int = 0  # absorb stress: hidden lots still to be absorbed at abs_px
     taken: dict[tuple[bool, int], tuple[Level, int]] = field(
@@ -347,7 +395,7 @@ class VOrder:
     # Order-lifetime trace (ustexec.lifetime), None = off. Raw rows, read-only for the rule:
     #   ("start", ts, bid, ask, bid lots, ask lots)
     #   ("decide", ts, kind, price, due, resting price, bid, ask, bid lots, ask lots, imb, adv,
-    #    n_follow, stopped, timed_out, remaining)
+    #    n_follow, stopped, timed_out, remaining, lots ahead)
     #   ("act", ts, kind, price, lots taken, resting price after, lots ahead after, remaining)
     #   ("fill", ts, price, lots, passive, source, remaining)
     tr: list[tuple[Any, ...]] | None = None
@@ -389,6 +437,17 @@ class Sim:
     dvol_t: dict[bool, int] = field(default_factory=lambda: {True: 0, False: 0})
     flow: Flow = field(default_factory=Flow)
     now: int = 0  # current replay time (ns)
+    # Exchange clock only (run(ts_event=...)): receive time of the last event read, 0 = receive clock
+    recv_now: int = 0
+    # Decide again as soon as an action has reached the exchange, on the book known then, instead
+    # of at the next market event (option; a review found the wait handicaps a rule that chases)
+    ack_decide: bool = False
+    # A wake-up (``VOrder.wake_t``) is decided at its own time on the book before the next event,
+    # instead of after the first event at or after it has been applied (option; a review noted
+    # that the event-driven form lets the hold's queue check see one more event).
+    wake_exact: bool = False
+    depth_sum: float = 0.0  # hyst_front: sum and count of the touch size (mean of both sides)
+    depth_n: int = 0  # ... sampled at each change of the top of the book so far today
     t_rec: int = 0  # order-lifetime trace clock: time of the record or action being processed
     race_now: tuple[float, float] = (0.0, 0.0)  # (resting bid, resting ask) race probabilities now
     last_move_ts: int = 0
@@ -400,6 +459,14 @@ class Sim:
     shadow_q: list[tuple[int, int, VOrder, int, int]] = field(default_factory=list)
     shadow_seq: int = 0
     rng: np.random.Generator = field(default_factory=lambda: np.random.default_rng(0))
+
+    def _lat(self, ts: int) -> int:
+        """Delay from a decision on the book as of ``ts`` to its action reaching the exchange.
+
+        Receive clock: ``latency_ns``. Exchange clock: the feed showed that book only at
+        ``recv_now``, so the action lands at ``max(ts, recv_now) + latency_ns`` in exchange time.
+        """
+        return self.latency_ns + max(0, self.recv_now - ts)
 
     # ----- liquidity taking -------------------------------------------------------------------
     def _took_change(self, oid: int, new_size: int) -> None:
@@ -593,6 +660,9 @@ class Sim:
         o.lone_fill = 0
         o.ahead = dict(lvl.orders) if lvl is not None else {}
         o.ahead_qty = lvl.qty if lvl is not None else 0
+        o.hyst_t = 0  # a new resting order: a hold given up at the old price does not carry over
+        if o.n_join == 0:
+            o.ahead0, o.level0 = o.ahead_qty, self.book.level_qty(o.is_buy, px)
         o.n_join += 1
         o.disp = self._display(o, o.ahead_qty if touch_q is None else touch_q)
         for oid in o.ahead:
@@ -651,7 +721,7 @@ class Sim:
             if o.rem <= 0:
                 return
             if child < o.rem:  # a slice: the rest goes on with a fresh decision
-                self._schedule_join(o, o.pend_t, self.latency_ns)
+                self._schedule_join(o, o.pend_t, self._lat(o.pend_t))
                 return
         o.behind_ref = o.pend_ref
         self._rest_at(o, px, o.pend_q)
@@ -736,6 +806,8 @@ class Sim:
             elif ((px < o.rest_px) if o.is_buy else (px > o.rest_px)) and not (
                 p.tt_needs_front and o.ahead_qty > 0
             ):
+                if o.ahead_qty > 0:
+                    o.thru_behind += min(credit, cap, o.rem)
                 self._fill(o, o.rest_px, min(credit, cap), passive=True, src="through")
             if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
                 o.need_slice = True  # decide the next slice once this exchange event is complete
@@ -839,6 +911,8 @@ class Sim:
                 continue
             if (px <= o.rest_px) if o.is_buy else (px >= o.rest_px):
                 p = o.policy
+                if p.lone_needs_front and o.ahead_qty > 0:
+                    continue
                 if p.resid_sure and resid:
                     credit = (
                         size  # demonstrated marketable volume: certain under fixed instructions
@@ -871,6 +945,8 @@ class Sim:
                 cap = o.disp if o.disp > 0 else credit
                 q = min(credit, cap, o.rem)
                 if q > 0:
+                    if o.ahead_qty > 0:
+                        o.lone_behind += q
                     self._fill(o, o.rest_px, q, passive=True, src="resid" if resid else "crossadd")
                     o.lone_fill += q
                     if p.resid_sure and oid:
@@ -936,6 +1012,7 @@ class Sim:
                 o.stopped,
                 o.timed_out,
                 o.rem,
+                o.ahead_qty,
             )
         )
 
@@ -963,7 +1040,7 @@ class Sim:
                 elif p.table is not None or p.log_states:
                     o.cur_state = -1  # missed: the table decides afresh from the new state
                 elif not keep:
-                    self._schedule_join(o, due, 0 if p.fast_rejoin else self.latency_ns)
+                    self._schedule_join(o, due, 0 if p.fast_rejoin else self._lat(due))
         elif kind == "sweep":
             self._cancel_rest(o)
             self._sweep(o, None)
@@ -1018,19 +1095,19 @@ class Sim:
             o.lone_fill = 0
         if adverse >= p.stop_ticks:
             o.stopped = True
-            o.pend_kind, o.pend_t = "sweep", ts + self.latency_ns
+            o.pend_kind, o.pend_t = "sweep", ts + self._lat(ts)
         elif ts - o.t_arr >= int(p.horizon_s * 1e9):
             o.timed_out = True
-            o.pend_kind, o.pend_t = "sweep", ts + self.latency_ns
+            o.pend_kind, o.pend_t = "sweep", ts + self._lat(ts)
         elif p.table is not None or p.log_states:
             self._decide_table(o, ts, far_px)
         elif p.switch_s > 0 and not o.switched and ts - o.t_arr >= int(p.switch_s * 1e9):
             o.switched = True  # hand over to B0 mode
             if p.switch_take:  # finish with a limit at the far touch + 1 tick
                 step = self.tick if o.is_buy else -self.tick
-                o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px + step
+                o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self._lat(ts), far_px + step
             elif o.disp > 0:
-                self._schedule_join(o, ts, self.latency_ns)  # show everything again
+                self._schedule_join(o, ts, self._lat(ts))  # show everything again
         elif (
             p.dead_s > 0
             and not o.dead_done
@@ -1039,13 +1116,13 @@ class Sim:
         ):
             o.dead_done = True  # nothing has filled: take the far touch + 1 tick once
             step = self.tick if o.is_buy else -self.tick
-            o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px + step
+            o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self._lat(ts), far_px + step
         elif p.oracle:
             against = (self.next_dir > 0) if o.is_buy else (self.next_dir < 0)
             if against:
-                o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
+                o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self._lat(ts), far_px
             elif o.rest_px != own_px:
-                self._schedule_join(o, ts, self.latency_ns)
+                self._schedule_join(o, ts, self._lat(ts))
         elif stranded:
             # The other orders at our price are gone and the far side now quotes there: we are alone
             # one tick (or more) better than the market. Give it follow_ms, then join the real touch.
@@ -1061,13 +1138,24 @@ class Sim:
                 o.strand_t = 0
                 o.n_follow += 1
                 o.follow_ref = (bb, ba)
-                self._schedule_join(o, ts, self.latency_ns)
+                self._schedule_join(o, ts, self._lat(ts))
             else:
                 o.wake_t = o.strand_t + wait
         elif self._backoff(o, ts, imb, own_px, bb, ba):
             pass
         elif self._cross_now(o, ts, imb, far_q, far_px, own_px):
-            o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
+            o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self._lat(ts), far_px
+        elif (
+            o.rest_px == 0
+            and o.n_join == 0
+            and p.fresh_wait_s > 0
+            and ts - o.t_arr < int(p.fresh_wait_s * 1e9)
+            and (p.fresh_blind or not self._new_level(o, own_px, far_px, ba - bb >= 2 * self.tick))
+        ):
+            o.wake_t = o.t_arr + int(p.fresh_wait_s * 1e9)  # join anyway when the wait is over
+            return
+        elif p.hyst_s > 0 and self._hold_place(o, ts, far_px, imb):
+            return
         elif (
             p.improve_wide
             and ba - bb >= 2 * self.tick
@@ -1080,7 +1168,7 @@ class Sim:
         ):
             # the spread has opened: rest one tick inside it, first in the queue that forms there
             self._schedule_join(
-                o, ts, self.latency_ns, at=bb + self.tick if o.is_buy else ba - self.tick
+                o, ts, self._lat(ts), at=bb + self.tick if o.is_buy else ba - self.tick
             )
         elif (
             p.behind_max_s > 0
@@ -1091,7 +1179,7 @@ class Sim:
             and ts - o.t_arr >= int(p.behind_max_s * 1e9)  # one deadline for the whole order
         ):
             o.behind_done = True  # waited long enough one tick behind: step up to the touch
-            self._schedule_join(o, ts, self.latency_ns)
+            self._schedule_join(o, ts, self._lat(ts))
         elif (
             o.rest_px == 0
             and not o.pulled_t
@@ -1105,7 +1193,7 @@ class Sim:
                 if bb + ba == o.pulled_mid and ts - o.pulled_t < int(p.pull_wait_ms * 1e6):
                     return
                 o.pulled_t = 0
-            self._schedule_join(o, ts, self.latency_ns)
+            self._schedule_join(o, ts, self._lat(ts))
         elif (
             p.pull_k > 0
             and o.rest_px == own_px
@@ -1113,7 +1201,7 @@ class Sim:
             and self.recent_vol(o.is_buy, ts) >= p.pull_k * shown
         ):
             # our side is being hit hard and we are near the front: step out (after latency)
-            o.pend_kind, o.pend_t = "pull", ts + self.latency_ns
+            o.pend_kind, o.pend_t = "pull", ts + self._lat(ts)
             o.pulled_mid = bb + ba
         elif o.rest_px != own_px and not p.keep_on_miss:
             ref = o.behind_ref or o.rest_px
@@ -1134,7 +1222,69 @@ class Sim:
                 o.n_moves += 1
                 if p.switch_moves and o.n_moves >= p.switch_moves and not o.switched:
                     o.switched = True  # the market is running away: finish like B0
-                self._schedule_join(o, ts, self.latency_ns)
+                self._schedule_join(o, ts, self._lat(ts))
+
+    def _hold_place(self, o: VOrder, ts: int, far_px: int, imb: float) -> bool:
+        """``hyst_s``: keep a resting order where it is while the market stands exactly one tick
+        away from it (the other side's best is two ticks from our price)."""
+        p = o.policy
+        if o.rest_px == 0 or (p.hyst_n and o.hyst_fail >= p.hyst_n):
+            return False
+        gap = (far_px - o.rest_px) if o.is_buy else (o.rest_px - far_px)
+        if gap != 2 * self.tick:
+            if o.hyst_t > 0 and gap > 2 * self.tick:
+                o.hyst_fail += 1  # the market went on while we held
+            o.hyst_t = 0  # back at our price, or a second tick away: no hold
+            return False
+        if p.hyst_kind:
+            own = self.book.best_bid if o.is_buy else self.book.best_ask
+            left = (own > o.rest_px) if o.is_buy else (0 < own < o.rest_px)
+            if (p.hyst_kind == 1) == left:
+                if o.hyst_t > 0:
+                    o.hyst_t = -1  # the move has turned into the kind that is not held
+                return False
+        if o.hyst_t == 0:
+            o.hyst_t = ts
+        if o.hyst_t < 0 or ts - o.hyst_t >= int(p.hyst_s * 1e9):
+            if o.hyst_t > 0:
+                o.hyst_fail += 1  # held for hyst_s and the market did not come back
+            o.hyst_t = -1  # given up for this move: chase
+            return False
+        settle = o.hyst_t + int(p.hyst_settle_ms * 1e6)
+        if (
+            p.hyst_front > 0
+            and ts >= settle
+            and self.depth_n
+            and o.ahead_qty > p.hyst_front * self.depth_sum / self.depth_n
+        ):
+            o.hyst_t = -1  # too far back in the queue to be worth holding
+            return False
+        if p.hyst_imb > 0 and ts >= settle and imb >= p.hyst_imb:
+            o.hyst_t = -1  # the touch leans against the order: chase
+            return False
+        end = o.hyst_t + int(p.hyst_s * 1e9)
+        o.wake_t = settle if (p.hyst_front > 0 or p.hyst_imb > 0) and ts < settle else end
+        return True
+
+    @staticmethod
+    def _new_level(o: VOrder, own_px: int, far_px: int, wide: bool) -> bool:
+        """Is a level forming on our side that we can join early (``fresh_wait_s``)? Either the other
+        side's best has just stepped away and left the spread open (``improve_wide`` then forms the
+        level), or our side now quotes at the price the other side gave up. A quote that returns to
+        a price where OUR side has just broken does not count: that price is turning into the other
+        side's. Follows both best prices while the order waits."""
+        last_own, last_far = o.fresh_px, o.fresh_far
+        o.fresh_px, o.fresh_far = own_px, far_px
+        if last_own == 0:
+            return False
+        away = (far_px > last_far) if o.is_buy else (far_px < last_far)
+        if away:
+            o.fresh_vac = last_far  # the price the other side has just given up
+        elif far_px != last_far:
+            o.fresh_vac = 0  # the other side came toward us: nothing is vacant
+        if o.fresh_vac and ((own_px >= o.fresh_vac) if o.is_buy else (own_px <= o.fresh_vac)):
+            return True
+        return away and wide and own_px == last_own and o.policy.improve_wide
 
     # ----- data-driven optimal policy (ustexec.mdp) -----------------------------------------
     def _cross_sign(self, ts: int) -> int:
@@ -1216,17 +1366,17 @@ class Sim:
                     self.shadow_seq += 1
                     heapq.heappush(
                         self.shadow_q,
-                        (ts + self.latency_ns, self.shadow_seq, o, len(o.log) - 1, far_px),
+                        (ts + self._lat(ts), self.shadow_seq, o, len(o.log) - 1, far_px),
                     )
         a = o.cur_action
         step = self.tick if o.is_buy else -self.tick
         own_px = bb if o.is_buy else ba
         if a == mdp.A_CROSS:
             if not (o.rest_px and ((o.rest_px >= far_px) if o.is_buy else (o.rest_px <= far_px))):
-                o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self.latency_ns, far_px
+                o.pend_kind, o.pend_t, o.pend_px = "ioc", ts + self._lat(ts), far_px
         elif a == mdp.A_WAIT:
             if o.rest_px:
-                o.pend_kind, o.pend_t = "pull", ts + self.latency_ns
+                o.pend_kind, o.pend_t = "pull", ts + self._lat(ts)
         else:
             if a == mdp.A_BEHIND:
                 target = own_px - step
@@ -1237,7 +1387,7 @@ class Sim:
             better = o.rest_px and ((o.rest_px > target) if o.is_buy else (o.rest_px < target))
             if o.rest_px != target and not (better and a != mdp.A_BEHIND):
                 # touch and inside keep an order already resting at a better price (as B1 does)
-                self._schedule_join(o, ts, self.latency_ns, at=target)
+                self._schedule_join(o, ts, self._lat(ts), at=target)
 
     def _run_shadows(self, ts: int) -> None:
         """Shadow crosses due by ``ts``: the fill a FAK sent at the epoch would get now."""
@@ -1271,7 +1421,7 @@ class Sim:
             o.back_ref, o.back_t = own_px, ts
             o.n_back += 1
             o.wake_t = ts + int(p.backoff_max_ms * 1e6)
-            self._schedule_join(o, ts, self.latency_ns, at=own_px - step)
+            self._schedule_join(o, ts, self._lat(ts), at=own_px - step)
             o.pend_ref = own_px
             return True
         if o.back_ref == 0:
@@ -1285,7 +1435,7 @@ class Sim:
             behind = o.rest_px != 0 and ((o.rest_px < own_px) if o.is_buy else (o.rest_px > own_px))
             if behind:
                 o.behind_ref = 0
-                self._schedule_join(o, ts, self.latency_ns)  # back to the touch, at the back
+                self._schedule_join(o, ts, self._lat(ts))  # back to the touch, at the back
                 return True
             return False
         return p.backoff_stay  # still backed off: optionally hold the lower price whatever opens
@@ -1361,11 +1511,30 @@ class Sim:
             self._run_shadows(ts)
         nxt = self.shadow_q[0][0] if self.shadow_q else 1 << 62
         for o in self.active:
+            if (
+                self.wake_exact
+                and o.wake_t
+                and o.wake_t <= ts
+                and o.started
+                and o.rem > 0
+                and not o.pend_kind
+            ):
+                # a wake-up that fell between two events: decide at its own time on the book
+                # before this event, not after the event has been applied
+                due, o.wake_t = o.wake_t, 0
+                self._decide(o, due)
+                if o.tr is not None and o.pend_kind:
+                    self._tr_decide(o, due)
             for _ in range(4):  # an action can chain another that is also due before this event
                 if not (o.pend_kind and o.pend_t <= ts):
                     break
+                due = min(ts, o.pend_t)
                 self._execute_pending(o, ts)
                 self.dirty = True
+                if self.ack_decide and o.rem > 0 and not o.pend_kind:
+                    self._decide(o, due)  # the book before this event is the book known at ``due``
+                    if o.tr is not None and o.pend_kind:
+                        self._tr_decide(o, due)
             if o.pend_kind and o.pend_t < nxt:
                 nxt = o.pend_t
             if o.arm_t and o.policy.confirm_ms > 0:
@@ -1460,8 +1629,23 @@ def run(
     pr_fix: bool = False,
     trace: bool = False,
     observer: Callable[[Sim, int], bool] | None = None,
+    ts_event: np.ndarray | None = None,
+    ack_decide: bool = False,
+    wake_exact: bool = False,
+    coalesce: bool = False,
+    skip_aggr_fills: bool = False,
 ) -> list[VOrder]:
     """Replay one instrument-day. ``arrivals`` = (ts_recv ns, is_buy, contracts), sorted by time.
+
+    ``ts_event`` (one matching-engine time per record, ``mbo.load_event_ts``) switches the replay
+    to the exchange clock: see the module docstring. ``ack_decide``, ``wake_exact``: see ``Sim``.
+    ``coalesce``: events that the feed delivered at the same receive time (one packet) are read
+    together and decided on once, after the last of them, instead of once per event.
+    ``skip_aggr_fills``: a Fill record that names the aggressor of its own event (a resting order
+    that was modified to cross; about 0.8% of Fill records) is not a passive fill and is not
+    passed to the fill model. Without it such a record can credit an order of ours that rests,
+    locked, at the price the aggressor paid (measured: 0.2% of lots, at a price the order could
+    have taken anyway).
 
     ``trace`` keeps each order's raw lifetime rows in ``VOrder.tr``; ``observer`` is called with
     (sim, ts) at the end of every exchange event and stops the replay when it returns True. Both
@@ -1484,6 +1668,8 @@ def run(
         k_conserve=k_conserve,
         pr_fix=pr_fix,
         rng=np.random.default_rng(seed),
+        ack_decide=ack_decide,
+        wake_exact=wake_exact,
     )
     if cross is not None:
         sim.cross_ts, sim.cross_v = cross
@@ -1495,6 +1681,14 @@ def run(
     sz_a = recs["size"].astype(np.int64)
     fl = recs["flags"]
     ts_a = recs["ts_recv"].astype(np.int64)
+    recv_a: np.ndarray | None = None
+    if ts_event is not None:
+        if len(ts_event) != len(recs):
+            raise ValueError("ts_event needs one value per record")
+        recv_a = ts_a
+        # stream order is exchange order; the running maximum only guards against a stale stamp
+        ts_a = np.minimum(np.maximum.accumulate(ts_event.astype(np.int64)), recv_a)
+    seen_a = ts_a if recv_a is None else recv_a  # when the feed showed each record
     pending = sorted(arrivals)
     nxt = 0
     last_tob: tuple[int, int, int, int] = (0, 0, 0, 0)
@@ -1513,6 +1707,8 @@ def run(
         if a == b"T":
             if oid_a[k]:
                 ev_aggr.add(int(oid_a[k]))
+        elif a == b"F" and skip_aggr_fills and int(oid_a[k]) in ev_aggr:
+            pass  # the aggressor's own fill: not passive flow
         elif a == b"F":
             is_bid = side[k] == b"B"
             if int(px_a[k]) == (book.best_bid if is_bid else book.best_ask):
@@ -1617,7 +1813,13 @@ def run(
                 sim.mid_v.append(bb + ba)
         changed = tob != last_tob
         last_tob = tob
-        while nxt < len(pending) and pending[nxt][0] <= ts:
+        if changed and bb and ba:  # hyst_front: mean touch size so far today
+            sim.depth_sum += 0.5 * (tob[2] + tob[3])
+            sim.depth_n += 1
+        t_seen = ts  # the time at which the feed showed this event (arrivals are wall-clock times)
+        if recv_a is not None:
+            t_seen = sim.recv_now = int(recv_a[k])
+        while nxt < len(pending) and pending[nxt][0] <= t_seen:
             t_arr, is_buy, size = pending[nxt]
             for pol in policies:
                 o = VOrder(policy=pol, is_buy=is_buy, total=size, t_arr=t_arr)
@@ -1628,7 +1830,10 @@ def run(
             sim.dirty = True
             nxt += 1
         if sim.active:
-            sim.step(ts, changed)
+            if coalesce and k + 1 < len(recs) and seen_a[k + 1] == seen_a[k]:
+                sim.dirty = sim.dirty or changed  # more of this packet follows: decide after it
+            else:
+                sim.step(ts, changed)
         if observer is not None and observer(sim, ts):
             break
     return sim.orders

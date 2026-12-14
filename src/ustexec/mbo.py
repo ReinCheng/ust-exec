@@ -83,6 +83,43 @@ def build_cache(day: str, symbols: list[str]) -> None:
             _write_cache(d)
 
 
+def event_cache_dir() -> Path:
+    """Folder of the ``ts_event`` side caches (beside the record caches, never mixed with them)."""
+    c = cache_dir()
+    return c.with_name(c.name + "_ev")
+
+
+def build_event_cache(day: str, symbols: list[str]) -> None:
+    """Cache the matching-engine time (``ts_event``) of every record of each listed symbol, in the
+    order of ``load_day``. Checked against the record cache when there is one."""
+    folder = event_cache_dir()
+    have = {p.name.split("_")[1] for p in folder.glob(f"{day}_*.npy")}
+    todo = [s for s in symbols if s not in have]
+    if not todo:
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    for d in _from_store(day, todo).values():
+        ev = np.ascontiguousarray(d.recs["ts_event"].astype(np.int64))
+        recv = d.recs["ts_recv"].astype(np.int64)
+        if int((ev > recv).sum()):
+            raise ValueError(f"{day} {d.symbol}: ts_event after ts_recv on some records")
+        hit = sorted(cache_dir().glob(f"{day}_{d.symbol}_*.npy"))
+        if hit and not np.array_equal(np.load(hit[0])["ts_recv"].astype(np.int64), recv):
+            raise ValueError(f"{day} {d.symbol}: record cache and day file disagree")
+        tmp = folder / f".{d.day}_{d.symbol}_{os.getpid()}.npy"
+        np.save(tmp, ev)
+        tmp.rename(folder / f"{d.day}_{d.symbol}_{d.instrument_id}.npy")
+
+
+def load_event_ts(day: str, symbol: str) -> np.ndarray:
+    """``ts_event`` (ns) of every record of ``load_day(day, symbol)``, same order (``sim.run``'s
+    exchange clock). Read from the side cache, which is built from the day file on a miss."""
+    if not any(event_cache_dir().glob(f"{day}_{symbol}_*.npy")):
+        build_event_cache(day, [symbol])
+    out: np.ndarray = np.load(min(event_cache_dir().glob(f"{day}_{symbol}_*.npy")))
+    return out
+
+
 def load_day(day: str, symbol: str) -> DayRecords:
     """All MBO records of one continuous symbol (for example ``ZN.v.0``) for one file day.
 

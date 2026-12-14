@@ -132,3 +132,70 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   2-tick runs. Cross costs 0.0092 tick/order [0.0040, 0.0144]; B0 0.0388, NX 0.0296, B1 0.0273.
   The interactive page (`runs/why_b1/why_b1.html`) is PRIVATE: never commit it (calibration curve +
   accuracy at the cross moments would let a reader estimate the threshold).
+- 2026-12-14 00:20 CHECKPOINT (stopped by the usage limit, work unfinished, NOTHING COMMITTED). Owner
+  (12-13 night): B1 still too simple; asked whether the earlier multi-AI aggregate also lost to B1
+  (answer: yes, after the slicing bug fix the surviving combination was B1 itself) and for a new deep
+  research round with ChatGPT and Gemini; then doubted that the ChatGPT report had been read (sent a
+  screenshot as proof) and sent their own Gemini report (share link, read once, NOTES NOT WRITTEN,
+  its five-step checklist only partly run). Notes: `runs/deep_research_2026-12-13/`
+  (`chatgpt_notes.md`, `gemini_mine_notes.md`, `chatgpt_report_done.jpg`). All three reports and a
+  literature agent agree: the edge is queue priority, own-book crossing signals are exhausted at 1 ms.
+  Done on development days (56,576 paired orders, 1k, timer on): selective crossing with 20 causal
+  features FAIL (`scripts/select_cross.py`, out-of-fold value ~0, hindsight ceiling +0.016);
+  slower passive variants hold/behind/short-queue FAIL (+0.001 to +0.003 worse than B1);
+  scheduled-release audit (08:30/10:00/13:00/14:00 NY): 2.6% of B1's bad tail, <= 0.001 tick/order.
+  NEW CANDIDATE, UNVERIFIED: "fresh level" (`Policy.fresh_wait_s`, `Sim._new_level`): do not join
+  the queue present at arrival; wait unposted for a level that has just formed on our side, join it,
+  then behave as B1. fresh300 minus B1 at 1 ms: RK -0.0137 [-0.0179, -0.0091], R0 -0.0146, full
+  -0.0135, 2.5k -0.0116, 5k -0.0095 (RK) / -0.0119 (R0), all four contracts, 15-16 of 17 days.
+  BUT LATENCY-SENSITIVE: at 5 ms -0.0030 [-0.0070, +0.0011] (B1 itself costs 0.0353 at 5 ms against
+  0.0246 at 1 ms). The replay orders the queue by receive time, not exchange time, which favours a
+  join made 1 ms after a level flips. In-sample, three definitions tried. Do NOT call it confirmed
+  or recommend it. Also implemented, results pending: "hold place" (`Policy.hyst_s`, `hyst_front`;
+  Gemini's hysteresis), variants `hyst*` in `scripts/patience.py`, which also has `markout`.
+  Still running or just finished on disk: `runs/fresh` (20 ms run, `pubdelay.log`), `runs/hyst`
+  (RK, R0), reviews `runs/review_fresh/codex_astra.md` and `runs/20261214-000049-14008_review-fresh/`
+  (Grok, Antigravity), run in a copy without `private/`. Uncommitted: `src/ustexec/sim.py`,
+  `scripts/patience.py`, `scripts/select_cross.py` (ruff and mypy pass, pytest NOT run,
+  `research/trials.csv` NOT updated). NEXT: read those outputs; latency grid 0.5/1.5/2/3 ms;
+  `patience.py markout`; noadv world; notes and checks for the owner's Gemini report (latency
+  sweep, regime and tail table, informed parents); log trials; research note; pytest; commit; only
+  if it survives the reviews: pre-register, one read.
+- 2026-12-14 03:15 CHECKPOINT (work in progress, NOTHING COMMITTED YET; numbers in
+  `runs/hold/FACTS_2026-12-14.md`). THE REPLAY HAD TWO CLOCKS MIXED: it queued our order by the
+  feed's receive time, so orders the exchange had handled before ours but published later stood
+  behind ours. Fixed as an option: `run(ts_event=...)` / `patience.py ... exch` (exchange clock;
+  the default receive clock is bit-identical to before). On the exchange clock (17 dev days,
+  56,576 paired orders, 1k, RK): B1 0.0361 tick (was 0.0246), B0 0.0461, B0 - B1 +0.0100
+  [+0.0072, +0.0131], B1 cheaper on 17 of 17 days: B1 > B0 for small patient orders STANDS.
+  "Fresh level" was mostly a clock artefact (-0.0137 -> -0.0046 [-0.0087, -0.0003]): NOT a
+  candidate any more. NEW CANDIDATE "hold place" (`Policy.hyst_s`, `hyst_front`,
+  `hyst_settle_ms`; variant `hyst180q25`): B1, but when the market stands exactly one tick away
+  from the resting order, keep the order and its queue place (up to 180 s, and after 50 ms only
+  while the lots ahead are <= 25% of the day's average touch size) instead of chasing. Minus B1:
+  -0.0114 [-0.0151, -0.0077], 15 of 17 days, t = -5.8, family-adjusted p 0.001 over 64 variants;
+  same in R0 (-0.0111), with no arrival credit at all (-0.0115), strict fill eligibility
+  (-0.0115), sizes 2.5k/5k/10k (-0.0115/-0.0118/-0.0111). Two halves: a 50 ms debounce (-0.0055)
+  and the queue-conditioned hold without it (`hyst180q25s0`, -0.0065, light tail). Mechanism
+  measured: on the fair clock B1's re-join lands behind 133 lots (median) instead of 49 and
+  arrives marketable more often. COSTS: orders ending >= 2 ticks worse 1.9% against 0.4%, 25%
+  longer; no gain in the first hour, in fast markets, for ZN alone (-0.006, not significant), or
+  when the side agrees with the next-minute move ~65-70% of the time; on the old receive clock
+  the gain is -0.0014 (nothing), so IT DEPENDS ON THE DESK'S REAL LATENCY from exchange event to
+  order arrival. B0 + hold is worse than B0. Three hostile reviews (Codex 6.3 Astra, Grok,
+  Antigravity; `runs/review_hold/`, `runs/20261214-023725-22579_review-hold/`): all "likely real
+  but overstated"; their checks done so far: timer look (exact wake-ups: -0.0119, no artefact),
+  decide-on-landing (0 orders change), aggressor fill records (0.2% of lots wrongly credited,
+  effect 0.0001), strict eligibility, no-arrival-credit world, B0/B1 two-by-two (the cross costs
+  0.0099, the step inside is worth <= 0.0003), family-wise p. Do NOT call hold place confirmed:
+  in-sample. New options, all off by default: `wake_exact`, `coalesce`, `skip_aggr_fills`,
+  `Policy.hyst_kind/hyst_n/hyst_imb/lone_needs_front`. New scripts: `scripts/hold_stats.py`
+  (pair, family, prereg), `scripts/regime_table.py`, `scripts/patience.py prereg`. STILL RUNNING
+  (chains 6 and 7 in `runs/hold/chain*.sh`, logs beside): latency sweep 0.1-20 ms and packet
+  coalescing (`runs/lat`, `runs/sched`), receive-clock decomposition, worlds ADV/noadv/full, R0
+  set, deadlines (`runs/hold3`), markouts, selective crossing with queue position (`runs/selq`).
+  NEXT: read those; write `research/BEYOND_B1_2026-12-14.md` (with the owner's Gemini report
+  answered point by point; notes in `runs/deep_research_2026-12-13/`); log trials; commit; then
+  `research/PREREG_HOLD_2026-12-14.md` (primary hyst180q25, exchange clock, exact wake-ups,
+  aggressor fills skipped) committed BEFORE one read of the 13 test days
+  (`patience.py prereg runs/prereg_hold_test test`).

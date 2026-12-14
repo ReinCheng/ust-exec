@@ -866,3 +866,226 @@ def test_timer_takes_timed_decisions_without_waiting_for_the_book_to_change() ->
     assert b.rem == 0 and b.timed_out and 10_000_000 <= b.t_done - b.t_arr <= 11_000_000
     assert c.rem == 0 and not c.timed_out and c.n_ioc == 1
     assert 6_000_000 <= c.t_done - c.t_arr <= 7_000_000
+
+
+def timed(
+    rows: list[tuple[str, str, int, int, int, float, float]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Rows (action, side, order_id, price, size, received ms, engine ms), one event per row:
+    the records and their matching-engine times."""
+    out = np.zeros(len(rows), dtype=DT)
+    for i, (a, s, o, p, q, recv_ms, _) in enumerate(rows):
+        out[i] = (a.encode(), s.encode(), o, p, q, F_LAST, int(recv_ms * 1e6))
+    return out, np.array([int(r[6] * 1e6) for r in rows], dtype=np.int64)
+
+
+def test_exchange_clock_puts_an_order_the_engine_saw_first_ahead_of_ours() -> None:
+    # Our buy is decided at 3.0 ms (receive) and reaches the engine at 3.5 ms. Order 4 reached the
+    # engine at 3.3 ms but its record is published at 3.8 ms. On the receive clock it lands behind
+    # us and its fill is ours; on the exchange clock it is ahead and we are not filled.
+    rows = [
+        ("A", "B", 1, 1000, 10, 1.0, 0.9),
+        ("A", "A", 3, 1100, 50, 2.0, 1.9),
+        ("A", "B", 2, 900, 5, 3.0, 2.9),
+        ("A", "B", 4, 1000, 20, 3.8, 3.3),
+        ("F", "B", 1, 1000, 10, 5.0, 4.9),
+        ("C", "B", 1, 1000, 10, 5.1, 5.0),
+        ("F", "B", 4, 1000, 4, 6.0, 5.9),
+        ("M", "B", 4, 1000, 16, 6.1, 6.0),
+    ]
+    r, ev = timed(rows)
+    arr = [(3_000_000, True, 4)]
+    recv = run(r, T, arr, [NEVER], latency_ns=500_000)[0]
+    assert recv.rem == 0 and recv.ahead0 == 10
+    exch = run(r, T, arr, [NEVER], latency_ns=500_000, ts_event=ev)[0]
+    assert exch.rem == 4 and exch.ahead0 == 30 and exch.ahead_qty == 16
+    # with no publication delay the exchange clock is the receive clock
+    same = run(r, T, arr, [NEVER], latency_ns=500_000, ts_event=r["ts_recv"].astype(np.int64))[0]
+    assert (same.rem, same.cash, same.ahead0) == (recv.rem, recv.cash, recv.ahead0)
+
+
+def test_ack_decide_acts_when_the_join_lands_not_at_the_next_market_event() -> None:
+    # The spread opens (3.2 ms) while our first join is on its way (lands 3.5 ms); nothing else
+    # happens until a real bid steps inside at 9 ms. Deciding at the landing puts us inside the
+    # spread first (4.0 ms); deciding at the next market event puts us behind that bid.
+    rows = [
+        ("A", "B", 1, 1000, 10, 1.0, 1.0),
+        ("A", "A", 3, 1100, 50, 2.0, 2.0),
+        ("A", "A", 5, 1200, 50, 2.5, 2.5),
+        ("A", "B", 2, 900, 5, 3.0, 3.0),
+        ("C", "A", 3, 1100, 50, 3.2, 3.2),
+        ("A", "B", 9, 1100, 5, 9.0, 9.0),
+        ("F", "B", 9, 1100, 3, 10.0, 10.0),
+        ("M", "B", 9, 1100, 2, 10.1, 10.1),
+    ]
+    r, _ = timed(rows)
+    pol = Policy("p", theta=1.01, stop_ticks=1e9, improve_wide=True)
+    arr = [(3_000_000, True, 3)]
+    late = run(r, T, arr, [pol], latency_ns=500_000)[0]
+    assert late.rem == 3 and late.rest_px == 1100 and late.ahead_qty == 2
+    soon = run(r, T, arr, [pol], latency_ns=500_000, ack_decide=True)[0]
+    assert soon.rem == 0 and soon.cash == 3 * 11.0
+
+
+def test_hold_starts_afresh_after_the_order_is_placed_again() -> None:
+    # A hold at 1000 runs out (4 ms) and the order chases to 1100; the market steps another tick
+    # while that join is on its way. The new order is one tick from the market again: it holds.
+    rows = [
+        ("A", "B", 1, 1000, 10, 1.0, 1.0),
+        ("A", "A", 3, 1100, 50, 2.0, 2.0),
+        ("A", "B", 2, 900, 5, 3.0, 3.0),
+        ("A", "A", 5, 1200, 50, 4.0, 4.0),
+        ("C", "A", 3, 1100, 50, 5.0, 5.0),
+        ("A", "B", 6, 1100, 5, 6.0, 6.0),
+        ("A", "A", 7, 1300, 50, 9.5, 9.5),
+        ("C", "A", 5, 1200, 50, 9.7, 9.7),
+        ("A", "B", 8, 1200, 5, 9.9, 9.9),
+        ("A", "B", 10, 900, 1, 11.0, 11.0),
+        ("A", "B", 11, 900, 1, 12.0, 12.0),
+    ]
+    r, _ = timed(rows)
+    pol = Policy("h", theta=1.01, stop_ticks=1e9, hyst_s=0.004)
+    once = Policy("h1", theta=1.01, stop_ticks=1e9, hyst_s=0.004, hyst_n=1)
+    o, o1 = run(r, T, [(3_000_000, True, 3)], [pol, once], latency_ns=500_000)
+    assert o.n_join == 2 and o.rest_px == 1100
+    # hyst_n=1: one failed hold is enough; at 1100 the order chases the next step at once
+    assert o1.hyst_fail == 1 and o1.n_join == 3 and o1.rest_px == 1200
+
+
+def test_touch_size_average_does_not_depend_on_open_orders() -> None:
+    # hyst_front compares the queue with the mean touch size so far today: every change of the
+    # top of the book counts, also before the first order arrives and whatever else is replayed.
+    rows = [*BASE, ("A", "B", 4, 1000, 20), ("A", "A", 5, 1100, 10), ("A", "B", 6, 1000, 5)]
+    seen: list[tuple[int, float]] = []
+
+    def watch(sim: object, ts: int) -> bool:
+        seen.append((sim.depth_n, sim.depth_sum))  # type: ignore[attr-defined]
+        return False
+
+    run(recs(rows), T, [(6_000_000, True, 1)], [NEVER], 500_000, observer=watch)
+    # two-sided from the third record on: (15, 50), (35, 50), (35, 60), (40, 60)
+    assert seen[-1] == (4, 0.5 * (65 + 85 + 95 + 100))
+    alone = list(seen)
+    seen.clear()
+    run(recs(rows), T, [(3_000_000, True, 1)], [NEVER, NEVER], 500_000, observer=watch)
+    assert seen == alone
+
+
+def test_hold_is_given_up_when_the_touch_leans_against_the_order() -> None:
+    # A buy rests at 1000. The ask steps from 1100 to 1200 and a bid of 5 lots forms at 1100
+    # against 50 offered: the order keeps its place. When that bid grows to 200 lots (0.8 of the
+    # touch) a hold with hyst_imb 0.6 is given up and the order joins 1100; without it, it stays.
+    rows = [
+        ("A", "B", 1, 1000, 10, 1.0, 1.0),
+        ("A", "A", 3, 1100, 50, 2.0, 2.0),
+        ("A", "A", 5, 1200, 50, 4.0, 4.0),
+        ("C", "A", 3, 1100, 50, 5.0, 5.0),
+        ("A", "B", 6, 1100, 5, 6.0, 6.0),
+        ("A", "B", 7, 1100, 195, 60.0, 60.0),
+        ("A", "B", 8, 900, 1, 70.0, 70.0),
+        ("A", "B", 9, 900, 1, 80.0, 80.0),
+    ]
+    r, _ = timed(rows)
+    lean = Policy("h", theta=1.01, stop_ticks=1e9, hyst_s=10.0, hyst_settle_ms=1.0, hyst_imb=0.6)
+    stay = Policy("s", theta=1.01, stop_ticks=1e9, hyst_s=10.0, hyst_settle_ms=1.0)
+    a, b = run(r, T, [(3_000_000, True, 3)], [lean, stay], latency_ns=500_000)
+    assert (a.n_join, a.rest_px) == (2, 1100)
+    assert (b.n_join, b.rest_px) == (1, 1000)
+
+
+def test_wake_exact_decides_at_the_set_time_on_the_book_before_the_next_event() -> None:
+    # A buy rests at 1000; the ask steps away at 5 ms and the hold runs out at 9 ms. The next
+    # event (12 ms) brings the ask back. Event-driven wake-up: the order is asked after that event
+    # and stays. Exact wake-up: at 9 ms the market is still away, the order steps inside the spread
+    # (lands at 9.5 ms) and the ask that comes back at its price fills it.
+    rows = [
+        ("A", "B", 1, 1000, 10, 1.0, 1.0),
+        ("A", "A", 3, 1100, 50, 2.0, 2.0),
+        ("A", "A", 5, 1200, 50, 4.0, 4.0),
+        ("C", "A", 3, 1100, 50, 5.0, 5.0),
+        ("A", "A", 7, 1100, 50, 12.0, 12.0),
+        ("A", "B", 8, 900, 1, 13.0, 13.0),
+        ("A", "B", 9, 900, 1, 14.0, 14.0),
+    ]
+    r, _ = timed(rows)
+    pol = Policy("h", theta=1.01, stop_ticks=1e9, hyst_s=0.004, improve_wide=True)
+    lazy = run(r, T, [(3_000_000, True, 3)], [pol], latency_ns=500_000)[0]
+    exact = run(r, T, [(3_000_000, True, 3)], [pol], latency_ns=500_000, wake_exact=True)[0]
+    assert (lazy.n_join, lazy.rest_px, lazy.rem) == (1, 1000, 3)
+    assert exact.n_join == 2 and exact.rem == 0 and exact.cash == 3 * 11.0
+
+
+def test_hold_kind_splits_the_spread_that_opened_from_the_touch_that_left() -> None:
+    # A buy rests at 1000 with order 1. At 5 ms the ask steps away (spread 1000 / 1200: our price
+    # is still the best bid); at 8 ms another bid forms 1100 (the touch has left the order behind).
+    rows = [
+        ("A", "B", 1, 1000, 10, 1.0, 1.0),
+        ("A", "A", 3, 1100, 50, 2.0, 2.0),
+        ("A", "A", 5, 1200, 50, 4.0, 4.0),
+        ("C", "A", 3, 1100, 50, 5.0, 5.0),
+        ("A", "B", 6, 1100, 5, 8.0, 8.0),
+        ("A", "B", 8, 900, 1, 20.0, 20.0),
+        ("A", "B", 9, 900, 1, 30.0, 30.0),
+    ]
+    r, _ = timed(rows)
+    kw = {"theta": 1.01, "stop_ticks": 1e9, "hyst_s": 60.0, "improve_wide": True}
+    pols = [Policy(f"k{k}", hyst_kind=k, **kw) for k in (0, 1, 2)]  # type: ignore[arg-type]
+    both, wide, left = run(r, T, [(3_000_000, True, 3)], pols, latency_ns=500_000)
+    assert (both.n_join, both.rest_px) == (1, 1000)  # held through both states
+    # held while the spread was open, then joined the level another order formed
+    assert (wide.n_join, wide.rest_px) == (2, 1100)
+    # stepped inside the open spread at once, as B1 does: there was no touch to be left behind by
+    assert (left.n_join, left.rest_px) == (2, 1100) and left.join_t < wide.join_t
+
+
+def test_coalesce_decides_once_after_the_last_event_of_a_packet() -> None:
+    # The ask steps away at 5 ms and comes back in the same packet (two events, one receive time).
+    # Read event by event, the order steps inside the spread it saw for an instant; read as one
+    # packet, it never sees that spread.
+    rows = [
+        ("A", "B", 1, 1000, 10, 1.0, 1.0),
+        ("A", "A", 3, 1100, 50, 2.0, 2.0),
+        ("A", "A", 5, 1200, 50, 4.0, 4.0),
+        ("C", "A", 3, 1100, 50, 5.0, 4.8),
+        ("A", "A", 7, 1100, 50, 5.0, 4.9),
+        ("A", "B", 8, 900, 1, 20.0, 20.0),
+        ("A", "B", 9, 900, 1, 30.0, 30.0),
+    ]
+    r, ev = timed(rows)
+    pol = Policy("b1", theta=1.01, stop_ticks=1e9, improve_wide=True)
+    for clock in (None, ev):
+        one = run(r, T, [(3_000_000, True, 3)], [pol], latency_ns=500_000, ts_event=clock)[0]
+        pkt = run(
+            r, T, [(3_000_000, True, 3)], [pol], latency_ns=500_000, ts_event=clock, coalesce=True
+        )[0]
+        # its bid at 1100 met the ask that had come back and paid it
+        assert one.rem == 0 and one.src == {"aggr": 3} and one.cash == 3 * 11.0
+        assert (pkt.n_join, pkt.rest_px, pkt.rem) == (1, 1000, 3)
+
+
+def test_fill_record_of_the_aggressor_is_not_a_passive_fill() -> None:
+    # Our buy steps inside a wide spread to 1100 and gets no credit from the ask that then arrives
+    # there (crossadd_credit=0): it rests locked at 1100. Bid 1 is then modified up to lift that
+    # ask; the feed reports the aggressor's own fill as F, side B, at 1100. That is a buyer paying
+    # 1100, not a seller hitting bids there: it must not fill us.
+    DTF = DT
+    rows = [
+        ("A", "B", 1, 1000, 10, F_LAST, 1.0),
+        ("A", "A", 5, 1200, 50, F_LAST, 2.0),
+        ("A", "B", 2, 900, 5, F_LAST, 3.0),  # arrival at 3 ms: step inside to 1100 at 3.5 ms
+        ("A", "A", 7, 1100, 3, F_LAST, 5.0),  # locks our bid
+        ("T", "B", 1, 1100, 3, 0, 5.2),
+        ("F", "B", 1, 1100, 3, 0, 5.2),  # the aggressor's own fill
+        ("F", "A", 7, 1100, 3, 0, 5.2),
+        ("C", "A", 7, 1100, 3, 0, 5.2),
+        ("M", "B", 1, 1000, 7, F_LAST, 5.2),
+    ]
+    out = np.zeros(len(rows), dtype=DTF)
+    for i, (a, sd, o, px, q, f, ms) in enumerate(rows):
+        out[i] = (a.encode(), sd.encode(), o, px, q, f, int(ms * 1e6))
+    pol = Policy("b1", theta=1.01, stop_ticks=1e9, improve_wide=True, crossadd_credit=0.0)
+    arr = [(3_000_000, True, 3)]
+    loose = run(out, T, arr, [pol], latency_ns=500_000)[0]
+    tight = run(out, T, arr, [pol], latency_ns=500_000, skip_aggr_fills=True)[0]
+    assert loose.rem == 0 and loose.src == {"same": 3}  # the false credit
+    assert tight.rem == 3 and tight.src == {}
