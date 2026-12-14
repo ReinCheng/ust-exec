@@ -22,6 +22,7 @@ have passed since arrival, and at B0's threshold minus 0.1 in the last `urgent` 
   run2   replay the schedules
   table2 cost of every schedule by deadline, the effect of each of its three numbers, the choice
          made on one half of the days applied to the other half
+  candidate  the candidate schedule by size, and the effect of the timer on B0 and B1
 
 Usage:
   uv run --locked python scripts/time_left.py run runs/time_left/grid.parquet
@@ -62,6 +63,9 @@ URGENT_S = (0, 5, 10, 20)  # last seconds at B0's threshold minus 0.1 (0 = no su
 MAIN_S = (20, 30, 45, 60)  # B0's threshold when at most this much time is left
 AFTER_S = (0, 15, 30, 60)  # ... or once this long has passed since arrival (0 = no such stage)
 SCHEDULES = [(u, m, a) for u in URGENT_S for m in MAIN_S for a in AFTER_S]
+# The candidate: the simplest schedule among those within 0.0001 tick of the lowest mean cost.
+# No crossing while more than 45 s are left, B0's threshold from 45 s, B0's minus 0.1 from 20 s.
+CANDIDATE = (20, 45, 0)
 WORLDS2 = ("RK",)
 SIZES2_K = (1, 2.5)
 KEY = ["root", "day", "t_arr", "is_buy", "size"]
@@ -356,7 +360,12 @@ def tables2(path: Path) -> None:
         for keep, pick in zip(halves, picks, strict=True):
             out[~keep] = cost[w][pick][~keep]
         print(f"\n[{w}] saving by deadline (positive: cheaper), sizes pooled")
-        for label, m in (("chosen on the other half", out), (f"{best} on all days", cost[w][best])):
+        shown = (
+            ("chosen on the other half", out),
+            (f"{best} on all days", cost[w][best]),
+            (f"candidate {CANDIDATE}", cost[w][CANDIDATE]),
+        )
+        for label, m in shown:
             print(f"  {label}")
             b0s, b1s = ref[w]["B0"], ref[w]["B1"]
             for j, h in enumerate(DEADLINES_S):
@@ -373,8 +382,54 @@ def tables2(path: Path) -> None:
             )
 
 
+def candidate(path: Path) -> None:
+    """The candidate by size, and what the timer changes for B0 and B1 (needs grid.parquet too)."""
+    c = Cells(path)
+    for k in c.sizes:
+        print(f"candidate {CANDIDATE}, {k:g}k DV01 (positive: cheaper)")
+        for h in DEADLINES_S:
+            name = schedule_rules(h)[CANDIDATE]
+            m, b0, b1 = c.v("RK", k, h, name), c.v("RK", k, h, "B0"), c.v("RK", k, h, "B1")
+            x = c.extra.loc[("RK", k, h, name)]
+            y0, y1 = c.extra.loc[("RK", k, h, "B0")], c.extra.loc[("RK", k, h, "B1")]
+            print(
+                f"  {h:>4d} s  B0 {b0.mean():.4f}  B1 {b1.mean():.4f}  rule {m.mean():.4f} | vs B0 "
+                f"{fmt(b0 - m)} | vs B1 {fmt(b1 - m)} | time {y0['dur']:.1f} / {y1['dur']:.1f} / "
+                f"{x['dur']:.1f} s | swept {y0['swept']:.0%} / {y1['swept']:.0%} / {x['swept']:.0%}"
+                f" | crossed {y0['crossed']:.0%} / {y1['crossed']:.0%} / {x['crossed']:.0%}"
+            )
+    first = path.with_name("grid.parquet")
+    if not first.exists():
+        return
+    g = Cells(first)
+    days = [g.days.index(d) for d in c.days]
+    print(
+        "\nB0 cost minus B1 cost, same days and sizes: decisions at book changes | with the timer"
+    )
+    for h in DEADLINES_S:
+        old = np.mean([g.v("RK", k, h, "B0") - g.v("RK", k, h, "B1") for k in c.sizes], axis=0)[
+            days
+        ]
+        new = c.pooled("RK", h, "B0") - c.pooled("RK", h, "B1")
+        lvl = [
+            np.mean([g.v("RK", k, h, n) for k in c.sizes], axis=0)[days].mean()
+            for n in ("B0", "B1")
+        ]
+        print(
+            f"  {h:>4d} s  {fmt(old)} | {fmt(new)} | B0 {lvl[0]:.4f} -> "
+            f"{c.pooled('RK', h, 'B0').mean():.4f}  B1 {lvl[1]:.4f} -> "
+            f"{c.pooled('RK', h, 'B1').mean():.4f}"
+        )
+
+
 def main(argv: list[str]) -> int:
-    commands = {"run": replay, "table": tables, "run2": replay2, "table2": tables2}
+    commands = {
+        "run": replay,
+        "table": tables,
+        "run2": replay2,
+        "table2": tables2,
+        "candidate": candidate,
+    }
     if len(argv) != 2 or argv[0] not in commands:
         print(__doc__)
         return 2

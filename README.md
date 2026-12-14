@@ -11,6 +11,8 @@ desk's own execution already beats every replayed policy.
 - Where it stands: [`research/CONCLUSIONS_2026-12-13.md`](research/CONCLUSIONS_2026-12-13.md) (claims and
   assumptions) and [`research/VERIFY_CODEX_2026-12-13.md`](research/VERIFY_CODEX_2026-12-13.md) (three
   independent reviews of them)
+- Latest study: [`research/TIME_LEFT_2026-12-13.md`](research/TIME_LEFT_2026-12-13.md) (a rule that
+  crosses by the time left to the deadline; development days, exploratory)
 - Rules for every agent: [`AGENTS.md`](AGENTS.md)
 - Data (read-only, not in this repo): [`configs/data.toml`](configs/data.toml)
 
