@@ -24,11 +24,20 @@ have passed since arrival, and at B0's threshold minus 0.1 in the last `urgent` 
          made on one half of the days applied to the other half
   candidate  the candidate schedule by size, and the effect of the timer on B0 and B1
 
+Third grid: the candidate and its neighbours (`FINE`) in both fill worlds at 1k, 2.5k and 5k,
+timer on: `urgent` 30 s, `main` 60 s, and a third stage at B0's threshold minus 0.2 in the last
+5 or 10 seconds.
+
+  run3   replay it
+  table3 cost by world, size and deadline, and each schedule's saving against B0 and B1
+
 Usage:
   uv run --locked python scripts/time_left.py run runs/time_left/grid.parquet
   uv run --locked python scripts/time_left.py table runs/time_left/grid.parquet
   uv run --locked python scripts/time_left.py run2 runs/time_left/stages.parquet
   uv run --locked python scripts/time_left.py table2 runs/time_left/stages.parquet
+  uv run --locked python scripts/time_left.py run3 runs/time_left/fine.parquet
+  uv run --locked python scripts/time_left.py table3 runs/time_left/fine.parquet
 
 Arrivals are those of the stored references (seed 2, 300 s jitter). Cost is against the weighted
 mid at arrival, in ticks an order. Intervals resample days (2,000 draws, one seed), equal weight
@@ -66,6 +75,16 @@ SCHEDULES = [(u, m, a) for u in URGENT_S for m in MAIN_S for a in AFTER_S]
 # The candidate: the simplest schedule among those within 0.0001 tick of the lowest mean cost.
 # No crossing while more than 45 s are left, B0's threshold from 45 s, B0's minus 0.1 from 20 s.
 CANDIDATE = (20, 45, 0)
+# Third grid, stages as (seconds left, seconds since arrival, threshold step).
+FINE: dict[str, tuple[tuple[float, float, int], ...]] = {
+    "c20_45": ((45.0, 0.0, 0), (20.0, 0.0, 1)),  # the candidate
+    "c30_45": ((45.0, 0.0, 0), (30.0, 0.0, 1)),
+    "c20_60": ((60.0, 0.0, 0), (20.0, 0.0, 1)),
+    "c30_60": ((60.0, 0.0, 0), (30.0, 0.0, 1)),
+    "c20_45_5": ((45.0, 0.0, 0), (20.0, 0.0, 1), (5.0, 0.0, 2)),
+    "c20_45_10": ((45.0, 0.0, 0), (20.0, 0.0, 1), (10.0, 0.0, 2)),
+    "c30_60_10": ((60.0, 0.0, 0), (30.0, 0.0, 1), (10.0, 0.0, 2)),
+}
 WORLDS2 = ("RK",)
 SIZES2_K = (1, 2.5)
 KEY = ["root", "day", "t_arr", "is_buy", "size"]
@@ -105,28 +124,47 @@ def stages(urgent: int, main: int, after: int) -> tuple[tuple[float, float, int]
     return tuple(out)
 
 
-def profile(schedule: tuple[int, int, int], deadline_s: int) -> tuple[int, ...]:
+def profile(st: tuple[tuple[float, float, int], ...], deadline_s: int) -> tuple[int, ...]:
     """The threshold step in force over the order's life under one deadline, in 2.5 s cells
     (-1 = no crossing). Schedules with the same profile are the same rule under that deadline."""
     out = []
     for i in range(int(deadline_s / 2.5)):
         since = 2.5 * (i + 0.5)
-        active = [
-            k
-            for left, after, k in stages(*schedule)
-            if deadline_s - since <= left and since >= after
-        ]
+        active = [k for left, after, k in st if deadline_s - since <= left and since >= after]
         out.append(max(active) if active else -1)
     return tuple(out)
 
 
+def _shared(
+    named: dict[str, tuple[tuple[float, float, int], ...]], deadline_s: int
+) -> dict[str, str]:
+    """Rule name of every schedule under one deadline; equal profiles share the first name."""
+    first: dict[tuple[int, ...], str] = {}
+    return {name: first.setdefault(profile(st, deadline_s), name) for name, st in named.items()}
+
+
 def schedule_rules(deadline_s: int) -> dict[tuple[int, int, int], str]:
-    """Rule name of every schedule under one deadline; equal profiles share a name."""
-    names: dict[tuple[int, ...], str] = {}
-    out = {}
-    for sch in SCHEDULES:
-        key = profile(sch, deadline_s)
-        out[sch] = names.setdefault(key, "s{}_{}_{}".format(*sch))
+    """Second grid: rule name of every (urgent, main, after) schedule under one deadline."""
+    named = {"s{}_{}_{}".format(*sch): stages(*sch) for sch in SCHEDULES}
+    shared = _shared(named, deadline_s)
+    return {sch: shared["s{}_{}_{}".format(*sch)] for sch in SCHEDULES}
+
+
+def fine_rules(deadline_s: int) -> dict[str, str]:
+    """Third grid: rule name of every schedule in ``FINE`` under one deadline."""
+    return _shared(FINE, deadline_s)
+
+
+def policies3(root: str) -> list[Policy]:
+    out = []
+    for w in WORLDS:
+        b0 = dataclasses.replace(rule("B0", root, w), timer=True)
+        b1 = dataclasses.replace(rule("B1", root, w), timer=True)
+        for h in DEADLINES_S:
+            out += [_named(b0, w, "B0", h), _named(b1, w, "B1", h)]
+            for name in sorted(set(fine_rules(h).values())):
+                st = tuple((left, after, b0.theta - 0.1 * k) for left, after, k in FINE[name])
+                out.append(_named(b1, w, name, h, cross_stages=st))
     return out
 
 
@@ -169,12 +207,12 @@ def one(job: tuple[str, str, str, int]) -> str:
     if part.exists():
         return part.name
     recs = load_day(day, f"{root}.v.0").recs
-    lots = [lots_for(root, k) for k in (SIZES_K if grid == 1 else SIZES2_K)]
+    lots = [lots_for(root, k) for k in (SIZES2_K if grid == 2 else SIZES_K)]
     orders = run(
         recs,
         TICK[root],
         arrivals(day, root, 5, 2, lots, 300.0),
-        policies(root) if grid == 1 else policies2(root),
+        {1: policies, 2: policies2, 3: policies3}[grid](root),
         latency_ns=1_000_000,
     )
     d = pd.DataFrame(_rows(day, root, orders), columns=COLS)
@@ -200,6 +238,10 @@ def replay(out: Path, grid: int = 1) -> None:
 
 def replay2(out: Path) -> None:
     replay(out, grid=2)
+
+
+def replay3(out: Path) -> None:
+    replay(out, grid=3)
 
 
 def setting_rule(left: int, step: int, deadline_s: int) -> str:
@@ -422,6 +464,38 @@ def candidate(path: Path) -> None:
         )
 
 
+def tables3(path: Path) -> None:
+    c = Cells(path)
+    names = {h: fine_rules(h) for h in DEADLINES_S}
+    head = "".join(f"{h:>8d}s" for h in DEADLINES_S) + "     mean"
+    print(f"{len(c.days)} days, {c.orders} orders in each cell; cost in ticks an order\n")
+
+    def grid(world: str, k: float, name: str) -> np.ndarray:
+        """Days x deadlines for one rule (a schedule of FINE, or B0 / B1)."""
+        return np.array([c.v(world, k, h, names[h].get(name, name)) for h in DEADLINES_S]).T
+
+    for w in WORLDS:
+        for k in c.sizes:
+            b0, b1 = grid(w, k, "B0"), grid(w, k, "B1")
+            better = np.where(b0.mean(axis=0) <= b1.mean(axis=0), b0, b1)
+            print(f"[{w}] {k:g}k DV01            " + head)
+            for name in ("B0", "B1", *FINE):
+                row = grid(w, k, name).mean(axis=0)
+                print(
+                    f"  {name:>12s}        "
+                    + "".join(f"{x:9.4f}" for x in row)
+                    + f"{row.mean():9.4f}"
+                )
+            print("  saving against the better of B0 and B1 at each deadline, all deadlines")
+            for name in FINE:
+                print(f"  {name:>12s}  {fmt((better - grid(w, k, name)).mean(axis=1))}")
+            m = grid(w, k, "c20_45")
+            print("  the candidate by deadline: against B0 | against B1")
+            for j, h in enumerate(DEADLINES_S):
+                print(f"    {h:>4d} s  {fmt(b0[:, j] - m[:, j])} | {fmt(b1[:, j] - m[:, j])}")
+            print()
+
+
 def main(argv: list[str]) -> int:
     commands = {
         "run": replay,
@@ -429,6 +503,8 @@ def main(argv: list[str]) -> int:
         "run2": replay2,
         "table2": tables2,
         "candidate": candidate,
+        "run3": replay3,
+        "table3": tables3,
     }
     if len(argv) != 2 or argv[0] not in commands:
         print(__doc__)

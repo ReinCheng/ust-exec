@@ -96,16 +96,19 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   (threshold falls as the deadline nears), pre-register, new data for any test read. Do NOT say "do not
   cross is the best plan"; do NOT recommend the follow step.
 - 2026-12-13 evening: CROSSING BY TIME LEFT explored on development days, without waiting for the
-  owner's time budget (`research/TIME_LEFT_2026-12-13.md`, `scripts/time_left.py`): time allowed drives
-  cost (0.30 tick at 10 s, 0.17 at 30 s, 0.10 at 60 s, 0.055 at 120 s, 0.03 at 300 s) far more than
-  the rule. Candidate (B1, plus `Policy.cross_stages`): no cross while > 45 s are left, B0's threshold
-  from 45 s, B0's minus 0.1 from 20 s. On 13 dev days, RK, 1k-2.5k it beats the better of B0 and B1
-  at every deadline from 10 s to 120 s and equals B1 at 300 s; all deadlines +0.0039 tick
-  [+0.0028, +0.0053] (in-sample among 64 schedules; half-sample +0.0037). `Policy.timer` (opt-in)
-  takes timed decisions at the first exchange event after their time; without it the deadline sweep
-  was 0.3-0.6 s late at the median; effect on B0 - B1 <= 0.0001 tick. TO DO (long replays: run on
-  mains power): `time_left.py run2` resumes the 4 missing days
-  (10-29..11-03; the parts folder holds the rest), then R0 world and 5k for the candidate, urgent
-  30 s, queue position; pre-register; new data after 12-11 for any confirmation. When stopping a
-  replay, kill its worker processes too (a stopped run's workers wrote stale parts). Still unanswered
-  by the owner: how long a small order may take.
+  owner's time budget (`research/TIME_LEFT_2026-12-13.md`, `scripts/time_left.py`, three grids in
+  `runs/time_left`): time allowed drives cost (0.30 tick at 10 s, 0.17 at 30 s, 0.10 at 60 s, 0.05 at
+  120 s, 0.03 at 300 s) far more than the rule. CANDIDATE (B1 plus `Policy.cross_stages`): no cross
+  while > 45 s are left, B0's threshold from 45 s, B0's minus 0.1 from 20 s. All 17 dev days, timer
+  on: never worse than the better of B0 and B1 in 48 of 48 cells (RK and R0, 1k/2.5k/5k, deadlines
+  10-300 s); all-deadline saving +0.0038 to +0.0045 tick (intervals above zero in all six
+  world-size cells); half-sample choice +0.0038; weakest cell R0 5k at 60-300 s (lead over B0 inside
+  noise). Neighbours: urgent 30 s worse, main 60 s same, a third stage (B0's minus 0.2 in the last
+  5 s) +0.0005 [+0.0004, +0.0008]: a variant for the pre-registration. `Policy.timer` (opt-in) takes
+  timed decisions at the first exchange event after their time; without it the deadline sweep was
+  0.3-0.6 s late at the median; effect on B0 - B1 <= 0.0001 tick. Small effect, chosen in-sample:
+  do NOT call it confirmed. NEXT: pre-register candidate + variant under the desk's real deadlines,
+  one read on data after 12-11 (a data pull needs the owner's OK); queue position; sizes >= 10k.
+  When stopping a replay, kill its worker processes too (a stopped run's workers wrote stale
+  parts); long replays on mains power. Still unanswered by the owner: how long a small order may
+  take.
