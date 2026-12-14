@@ -63,3 +63,9 @@ read).
   exist yet cannot be quoted.
 - The licence terms recorded in ust-alpha's `STANDARD_FREE.md` (personal use, no commercial use)
   were not re-checked against how the results will be used.
+
+## Change (2026-12-14 evening)
+
+The owner asked to look at 2026-12-14 as soon as it is in, so it became a look day (Amendment 1
+of both registrations): the registered reads now use 17 sessions, 2026-12-15 to 2027-01-15
+without 2026-12-24 to 2027-01-01. The pulls are unchanged.

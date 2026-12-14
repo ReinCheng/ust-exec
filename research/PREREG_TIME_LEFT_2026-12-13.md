@@ -84,3 +84,27 @@ time to finish, share swept at the deadline, share that crossed; the order-by-or
   64 schedules and six neighbours compared on these 17 days.
 - **Same fill model.** A new sample does not test whether a lone resting order is filled as the
   replay assumes; only the live test does.
+
+## Amendment 1 (2026-12-14 evening, before any session after 2026-12-13 was replayed)
+
+Two changes at the owner's request, the same as Amendment 1 of `PREREG_STRATEGY_2026-12-14.md`.
+Nothing else changes: rules, the clock read and its code path (checked: a development day
+replays identically before and after the change), statistics, pass conditions.
+
+1. **2026-12-14 leaves the sample** and is a look day, replayed and reported on its own. The
+   registered sample is every full session from **2026-12-15 to 2027-01-15**, without 2026-12-24
+   to 2027-01-01: **17 sessions**. `prereg-run` refuses a days file that mixes a look day with
+   other days.
+2. **A second read with arrivals on ticks**, on the same sessions:
+   `time_left.py prereg-run runs/time_left/prereg_new_move.parquet <days file> move`. Every
+   exchange event that changes the mid, stamped at its last record, is equally likely; each is
+   kept with one probability per contract so that the contract gets as many arrival instants as
+   the clock's five-minute slots; the three sizes arrive at each instant, a buy and a sell, 1 ns
+   after it (`scripts/ticks.py`). This read, like the clock read, runs on the receive clock as
+   registered.
+   - **H1m, H2m, H3m**: H1 to H3 above on the tick read, same pass conditions.
+   - **Reading**: a hypothesis is called confirmed on fresh sessions only if it passes in both
+     reads; a pass in one read only is reported as depending on how parents arrive.
+   - The development values of the tick read (`prereg-run runs/time_left/prereg_dev_move.parquet
+     dev move`, then `prereg-table`) are appended below before any registered session is
+     replayed. Appending them changes no hypothesis or condition.

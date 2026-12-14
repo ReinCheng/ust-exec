@@ -81,3 +81,36 @@ traded volume conserved. It does not say what it saves live: the replay does not
 traders' reaction to the order, anyone learning the clip pattern, orders implied from spread
 books, self-match prevention, message limits or fees, and the fill world is a model. Only the
 desk's own split test can measure that (`STRATEGY_2026-12-14.md` section 11).
+
+## Amendment 1 (2026-12-14 evening, before any session after 2026-12-13 was replayed)
+
+Two changes at the owner's request. Nothing else changes: rules, the clock read and its code path,
+cells, statistics, minimum meaningful effects.
+
+1. **2026-12-14 leaves the sample.** The owner asked to look at the newest session as soon as it
+   is in. A session that has been looked at cannot be part of a one-time read, so 2026-12-14 is a
+   look day (`LOOK_DAYS` in `scripts/playbook.py`), replayed and reported on its own. The
+   registered sample is every full session from **2026-12-15 to 2027-01-15**, without 2026-12-24
+   to 2027-01-01: **17 sessions**. The runner refuses a look day in a registered read.
+2. **A second read with arrivals on ticks.** The owner's point: desk orders arrive when the
+   market moves, not evenly over the clock. On the development days the busiest tenth of minutes
+   holds about a third of all trades and mid changes (`research/ARRIVALS_2026-12-14.md`). The
+   registered read is therefore made twice on the same sessions:
+   - clock, as registered above: `playbook.py prereg runs/prereg_strategy_fresh fresh`;
+   - ticks: `playbook.py prereg runs/prereg_strategy_fresh_move fresh move`. Every exchange event
+     that changes the mid (best bid plus best ask), stamped at the receive time of its last
+     record, is equally likely to be an arrival; each is kept with one probability per contract,
+     chosen so that the contract gets as many arrival instants over the sessions as the clock
+     gives; a buy and a sell arrive 1 ns after it; seeded by mode, day and contract
+     (`scripts/ticks.py`, `arrivals_on_ticks`, `keep_rate`).
+   - Mid changes rather than trades were chosen from the owner's words ("when the market
+     moves"), before any fresh session was seen. Trade-event arrivals are reported in the
+     development note only.
+   - **H1m, H2m, H3m**: H1 to H3 above on the tick read, with the same differences, minimum
+     meaningful effects and pass conditions; Holm's adjustment over the three of each read.
+   - **Reading**: B2's large-order part is called confirmed on fresh sessions only where a
+     hypothesis passes in both reads; a pass in one read only is reported as depending on how
+     parents arrive.
+   - The development values of the tick read are appended below when the development replays
+     end, before any registered session is replayed. Appending them changes no hypothesis or
+     condition.

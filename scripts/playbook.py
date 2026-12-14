@@ -101,15 +101,25 @@ trade-through credit and no arrival credit at all unless first in line; the stri
 large_cap_dev.py).
 
   run    <folder> <size_k> <world> <family> [every_min=1]
-         [contracts=ZN,ZF,ZB,UB] [latency_us=1000]
+         [contracts=ZN,ZF,ZB,UB] [latency_us=1000] [arrivals=time]
+         arrivals: ``time`` = a buy and a sell at a uniform time inside every ``every_min`` slot
+         (all results before 2026-12-15); ``trade`` / ``move`` = on ticks (scripts/ticks.py):
+         every trade event, or every change of the mid, inside the same 08:00-14:56 window is
+         equally likely and the pair arrives just after it, as many pairs per contract over the
+         days as the clock gives; ``trade10`` / ``move10`` = the same ticks plus a uniform
+         0-10 s delay (activity-weighted, not synchronised with the tick)
   table    <orders.parquet> [contract]
   sources  <orders.parquet>
   ladder   <folder> <world> <allowed_s> <rule,rule,...>   one line per order size and rule
   matrix   <folder> <family prefix> <size_k> <allowed_s> <rule,rule,...>   one block per world
-  prereg   <folder> dev|fresh   the final family (B0, B1, B2) in the registered cells; ``fresh``
+  prereg   <folder> dev|fresh [arrivals=time|move]
+           the final family (B0, B1, B2) in the registered cells; ``fresh``
            reads the sessions listed in runs/fresh_days.txt (all after 2026-12-11): once, and only
            after the registration file exists. The 13 test days of November 23 to December 11
            have been read four times and are refused.
+  look     <folder> <size_k> <world> [arrivals=time|move] [contracts]
+           the final family on the look days (LOOK_DAYS: sessions shown before the registered
+           read at the owner's request, never part of it), as often as wanted
   verdict  <folder>             the registered statistics of every final cell in a folder
   trials   <date> <folder>...   ledger rows for research/trials.csv, one per cell and rule (csv)
   relabel  <final cell>...      bring a final cell replayed before 2026-12-14 15:00 to the final
@@ -130,6 +140,8 @@ import pandas as pd
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from patience import NOX, ROOTS, STRICT
 from replay_b0 import arrivals
+from ticks import MODES as TICK_MODES
+from ticks import REGISTERED_TICK_MODE, arrivals_on_ticks, keep_rate
 
 from ustexec.lifetime import dev_days, lots_for
 from ustexec.mbo import REPO, load_day, load_event_ts
@@ -151,6 +163,9 @@ FINAL_S = (30, 60, 120, 300, 900, 1800)
 STRESS_S = (120, 300, 1800)  # times allowed at which the final rules are also replayed stressed
 PREREG_FILE = "research/PREREG_STRATEGY_2026-12-14.md"
 LAST_USED_DAY = "20261211"  # the last session any study has read: fresh data starts after it
+# Sessions after LAST_USED_DAY shown at the owner's request before the registered read; never part
+# of a registered read (Amendment 1 of the registration, 2026-12-14).
+LOOK_DAYS = ("20261214",)
 # (size in USD 1,000 of DV01, fill world) of the registered read; the first cell is the primary one
 PREREG_CELLS = (
     (50.0, "RK"),
@@ -164,7 +179,8 @@ KEY = ["root", "day", "t_arr", "is_buy"]
 SOURCES = ("same", "through", "crossadd", "resid", "prorata", "aggr", "bookout")
 # median size of the touch in lots, development days 08:00-15:00 NY (scripts/touch_liquidity.py)
 TOUCH_LOTS = {"ZT": 1512, "ZF": 920, "ZN": 1687, "ZB": 584, "UB": 429}
-Job = tuple[str, str, float, str, str, int, int, bool]
+Job = tuple[str, str, float, str, str, int, int, bool, str, float]
+ARRIVALS = ("time", *TICK_MODES)
 
 
 def policies(root: str, world: str, family: str, size_k: float = 0.0) -> list[Policy]:
@@ -482,14 +498,20 @@ def policies(root: str, world: str, family: str, size_k: float = 0.0) -> list[Po
 
 
 def one(job: Job) -> pd.DataFrame:
-    day, root, size_k, world, family, every, lat_us, registered = job
+    day, root, size_k, world, family, every, lat_us, registered, arr, rate = job
     if day not in dev_days() and not (registered and day > LAST_USED_DAY):
         raise ValueError("development days, or registered fresh sessions, only")
+    if registered and arr not in ("time", REGISTERED_TICK_MODE):
+        msg = f"the registered reads draw arrivals on the clock or on {REGISTERED_TICK_MODE} ticks"
+        raise ValueError(msg)
     recs = load_day(day, f"{root}.v.0").recs
+    lots = lots_for(root, size_k)
     orders = run(
         recs,
         TICK[root],
-        arrivals(day, root, every, 2, [lots_for(root, size_k)], 60.0 * every),
+        arrivals(day, root, every, 2, [lots], 60.0 * every)
+        if arr == "time"
+        else arrivals_on_ticks(day, root, arr, rate, [lots]),
         policies(root, world, family, size_k),
         latency_ns=lat_us * 1000,
         ts_event=load_event_ts(day, f"{root}.v.0"),
@@ -525,6 +547,7 @@ def one(job: Job) -> pd.DataFrame:
             "level0": o.level0,
             # lots traded a second time with a real order whose debit a modify had released
             "lots_reuse": o.reuse,
+            "arr": arr,
         }
         for o in orders
     ]
@@ -540,12 +563,22 @@ def replay(
     roots: list[str],
     lat_us: int = 1000,
     days: list[str] | None = None,
+    arr: str = "time",
 ) -> None:
     """One cell. ``days`` is given by ``prereg`` only (a registered read of the test days)."""
+    if arr not in ARRIVALS:
+        raise SystemExit(f"arrivals must be one of {ARRIVALS}")
     folder.mkdir(parents=True, exist_ok=True)
+    run_days = days if days is not None else dev_days()
+    rates = {r: 0.0 for r in roots}
+    if arr != "time":  # as many pairs per contract over the run's days as the clock gives
+        for r in roots:
+            n_slots = len(arrivals(run_days[0], r, every, 2, [1], 60.0 * every)) // 2
+            rates[r] = keep_rate(run_days, r, arr, n_slots)
+            print(f"{r}: keep each {arr} tick with p = {rates[r]:.5f}", flush=True)
     jobs: list[Job] = [
-        (d, r, size_k, world, family, every, lat_us, days is not None)
-        for d in (days if days is not None else dev_days())
+        (d, r, size_k, world, family, every, lat_us, days is not None, arr, rates[r])
+        for d in run_days
         for r in roots
     ]
     parts = []
@@ -560,10 +593,14 @@ def replay(
     out.to_parquet(folder / f"{family}_{world}_{size_k:g}k{tag}.parquet")
 
 
-def prereg(folder: Path, which: str) -> None:
+def prereg(folder: Path, which: str, arr: str = "time") -> None:
     """The final family in the registered cells: on the development days (``dev``, as often as
     wanted) or on fresh sessions (``fresh``: once, after the registration file exists). The 13
-    test days of 2026-11-23 to 2026-12-11 are closed: they have been read four times."""
+    test days of 2026-11-23 to 2026-12-11 are closed: they have been read four times. ``arr``:
+    the clock (registered 2026-12-14) or the registered tick mode (amendment of 2026-12-14); each
+    read has its own folder."""
+    if arr not in ("time", REGISTERED_TICK_MODE):
+        raise SystemExit(f"registered arrivals: time or {REGISTERED_TICK_MODE}")
     if which == "dev":
         days = dev_days()
     elif which == "fresh":
@@ -577,10 +614,12 @@ def prereg(folder: Path, which: str) -> None:
         days = listed.read_text().split()
         if not days or min(days) <= LAST_USED_DAY:
             raise SystemExit(f"fresh sessions only: every day must be after {LAST_USED_DAY}")
+        if set(days) & set(LOOK_DAYS):
+            raise SystemExit(f"look days are not part of the registered read: {LOOK_DAYS}")
     else:
         raise SystemExit("prereg <folder> dev|fresh")
     for size_k, world in PREREG_CELLS:
-        replay(folder, size_k, world, "final", 2, list(ROOTS), 1000, days)
+        replay(folder, size_k, world, "final", 2, list(ROOTS), 1000, days, arr)
 
 
 def sign_p(d: pd.Series) -> float:
@@ -1037,7 +1076,8 @@ def main(argv: list[str]) -> int:
         every = int(argv[5]) if len(argv) > 5 else 1
         roots = argv[6].split(",") if len(argv) > 6 else list(ROOTS)
         lat_us = int(argv[7]) if len(argv) > 7 else 1000
-        replay(Path(argv[1]), float(argv[2]), argv[3], argv[4], every, roots, lat_us)
+        arr = argv[8] if len(argv) > 8 else "time"
+        replay(Path(argv[1]), float(argv[2]), argv[3], argv[4], every, roots, lat_us, arr=arr)
         return 0
     if len(argv) in (2, 3) and argv[0] == "table":
         table(Path(argv[1]), argv[2] if len(argv) == 3 else "")
@@ -1055,8 +1095,16 @@ def main(argv: list[str]) -> int:
     if len(argv) == 6 and argv[0] == "matrix":
         matrix(Path(argv[1]), argv[2], float(argv[3]), int(argv[4]), argv[5].split(","))
         return 0
-    if len(argv) == 3 and argv[0] == "prereg":
-        prereg(Path(argv[1]), argv[2])
+    if len(argv) >= 3 and argv[0] == "look":
+        # look <folder> <size_k> <world> [arrivals] [contracts]: the final family on the look days
+        arr = argv[4] if len(argv) > 4 else "time"
+        roots = argv[5].split(",") if len(argv) > 5 else list(ROOTS)
+        replay(
+            Path(argv[1]), float(argv[2]), argv[3], "final", 2, roots, 1000, list(LOOK_DAYS), arr
+        )
+        return 0
+    if len(argv) in (3, 4) and argv[0] == "prereg":
+        prereg(Path(argv[1]), argv[2], argv[3] if len(argv) == 4 else "time")
         return 0
     if len(argv) == 2 and argv[0] == "verdict":
         verdict(Path(argv[1]))

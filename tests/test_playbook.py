@@ -58,3 +58,58 @@ def test_stop_variants_never_sit_next_to_b1() -> None:
     assert not P._is_stop("B1") and not P._is_stop("C5") and not P._is_stop("SW1")
     with pytest.raises(ValueError):
         P.ladder(Path("."), "RK", 1800, ["B1", "S2"])
+
+
+def test_trade_ticks_are_stamped_at_the_end_of_their_exchange_event() -> None:
+    import ticks
+
+    from ustexec.sim import F_LAST
+
+    # event 1: trade record at 100, its last record at 105; event 2: one record, trade, at 200
+    ts = np.array([100, 100, 105, 150, 200], dtype=np.int64)
+    action = np.array([b"T", b"F", b"C", b"A", b"T"])
+    flags = np.array([0, 0, F_LAST, F_LAST, F_LAST], dtype=np.uint8)
+    end, mid = ticks.trade_ticks(ts, action, flags)
+    assert end.tolist() == [105, 200]
+    assert mid.tolist() == [100, 200]
+
+
+def test_tick_arrivals_keep_each_tick_once_as_pairs_after_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ticks
+
+    t = np.array([1_000, 2_000, 3_000], dtype=np.int64)
+    monkeypatch.setattr(ticks, "load", lambda day, root, kind: t)
+    arr = ticks.arrivals_on_ticks("20261104", "ZN", "trade", 1.0, [7])
+    assert arr == [(x + 1, side, 7) for x in t.tolist() for side in (True, False)]
+    assert ticks.arrivals_on_ticks("20261104", "ZN", "trade", 0.0, [7]) == []
+    # several sizes: per instant, per size, buy then sell (the layout of the clock arrivals)
+    two = ticks.arrivals_on_ticks("20261104", "ZN", "move", 1.0, [3, 5])
+    assert two[:4] == [(1_001, True, 3), (1_001, False, 3), (1_001, True, 5), (1_001, False, 5)]
+    # the delayed mode stays within 10 s of a tick and is reproducible
+    a1 = ticks.arrivals_on_ticks("20261104", "ZN", "trade10", 1.0, [7])
+    assert a1 == ticks.arrivals_on_ticks("20261104", "ZN", "trade10", 1.0, [7])
+    assert all(1 <= x - 1_000 < 10_000_002_001 for x, _, _ in a1)
+    with pytest.raises(ValueError, match="tick mode"):
+        ticks.arrivals_on_ticks("20261104", "ZN", "volume", 1.0, [7])
+
+
+def test_registered_reads_take_only_the_clock_or_the_registered_tick_mode() -> None:
+    with pytest.raises(ValueError, match="clock or on move"):
+        P.one(("20261214", "ZN", 1.0, "RK", "final", 2, 1000, True, "trade", 0.1))
+    with pytest.raises(SystemExit, match="time or move"):
+        P.prereg(Path("runs/never"), "fresh", "trade")
+
+
+def test_a_look_day_is_never_part_of_a_registered_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    listed = tmp_path / "runs" / "fresh_days.txt"
+    listed.parent.mkdir()
+    listed.write_text("20261214\n20261215\n")
+    (tmp_path / P.PREREG_FILE).parent.mkdir(parents=True)
+    (tmp_path / P.PREREG_FILE).write_text("registered")
+    monkeypatch.setattr(P, "REPO", tmp_path)
+    with pytest.raises(SystemExit, match="look days"):
+        P.prereg(tmp_path / "out", "fresh", "move")

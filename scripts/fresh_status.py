@@ -1,14 +1,14 @@
-"""Which of the 18 registered fresh sessions are in the data folder, and did every pull cost $0.
+"""Which of the 17 registered fresh sessions are in the data folder, and did every pull cost $0.
 
 Read-only. The sessions are those of `research/PREREG_STRATEGY_2026-12-14.md` and
-`research/PREREG_TIME_LEFT_2026-12-13.md`: every full session from 2026-12-14 to 2027-01-15
-without 2026-12-24 to 2027-01-01. The cost check reads the manifest that ust-alpha's download
+`research/PREREG_TIME_LEFT_2026-12-13.md`: every full session from 2026-12-15 to 2027-01-15
+without 2026-12-24 to 2027-01-01 (2026-12-14 became a look day in Amendment 1). The cost check reads the manifest that ust-alpha's download
 script writes beside the data (one line per file, with the cost quoted just before the request).
 
     uv run --locked python scripts/fresh_status.py
 
 Exit code 0 when no pulled file cost money, 1 otherwise. It never runs a replay: the registered
-read is started by hand once all 18 sessions are in (`runs/fresh_days.txt`, then
+read is started by hand once all 17 sessions are in (`runs/fresh_days.txt`, then
 `playbook.py prereg ... fresh`).
 """
 
@@ -20,7 +20,7 @@ import sys
 
 from ustexec.mbo import config_path, data_root, mbo_days
 
-FIRST, LAST = dt.date(2026, 12, 14), dt.date(2027, 1, 15)
+FIRST, LAST = dt.date(2026, 12, 15), dt.date(2027, 1, 15)
 GAP = (dt.date(2026, 12, 24), dt.date(2027, 1, 1))  # left out by the registrations
 LAST_USED_DAY = "20261211"
 
@@ -64,8 +64,9 @@ def main() -> int:
         print("OUT OF THE FREE WINDOW (would cost money, not pulled):", " ".join(at_risk))
     bad = paid_files()
     print("pulled files that cost money:", "; ".join(bad) or "none")
+    print("look day 2026-12-14 (not registered):", "in" if "20261214" in have else "not yet")
     if len(got) == len(sessions):
-        print("ALL 18 SESSIONS IN: ready for the registered reads (start them by hand).")
+        print("ALL 17 SESSIONS IN: ready for the registered reads (start them by hand).")
     return 1 if bad else 0
 
 

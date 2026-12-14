@@ -40,7 +40,9 @@ The pre-registered read (`research/PREREG_TIME_LEFT_2026-12-13.md`): B0, B1, the
 three-stage variant with 30 s to 30 minutes, both worlds, three sizes, timer on.
 
   prereg-run    replay the days listed in a file (one YYYYMMDD a line; `dev` = development days);
-                refuses the test days of `runs/test_days.txt`
+                refuses the test days of `runs/test_days.txt`. Optional last argument: the
+                arrivals, `time` (the clock, default) or `move` (on every change of the mid,
+                `scripts/ticks.py`; amendment of 2026-12-14)
   prereg-table  costs by deadline and the three pre-registered statistics
   regime        the longest deadline in a result file, order by order: where the cost of B0 and
                 B1 comes from, how long B1 takes, cost by hour of arrival
@@ -75,6 +77,7 @@ import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from replay_b0 import arrivals
+from ticks import arrivals_on_ticks, keep_rate
 
 from ustexec.lifetime import dev_days, lots_for
 from ustexec.mbo import load_day
@@ -235,9 +238,11 @@ def _rows(day: str, root: str, orders: list[VOrder]) -> list[tuple[object, ...]]
     return out
 
 
-def one(job: tuple[str, str, str, int]) -> str:
-    """Replay one contract-day and write it to its own file (skipped when it is already there)."""
-    day, root, folder, grid = job
+def one(job: tuple[str, str, str, int, str, float]) -> str:
+    """Replay one contract-day and write it to its own file (skipped when it is already there).
+    ``arr`` = "time" (the clock arrivals of every result before 2026-12-14) or a tick mode of
+    `scripts/ticks.py` with its keep probability ``rate``."""
+    day, root, folder, grid, arr, rate = job
     part = Path(folder) / f"{day}_{root}.parquet"
     if part.exists():
         return part.name
@@ -246,7 +251,9 @@ def one(job: tuple[str, str, str, int]) -> str:
     orders = run(
         recs,
         TICK[root],
-        arrivals(day, root, 5, 2, lots, 300.0),
+        arrivals(day, root, 5, 2, lots, 300.0)
+        if arr == "time"
+        else arrivals_on_ticks(day, root, arr, rate, lots),
         {1: policies, 2: policies2, 3: policies3, 4: policies4, 5: policies5}[grid](root),
         latency_ns=1_000_000,
     )
@@ -257,11 +264,20 @@ def one(job: tuple[str, str, str, int]) -> str:
     return part.name
 
 
-def replay(out: Path, grid: int = 1, days: list[str] | None = None) -> None:
-    """One file per contract-day under ``<out>.parts`` (a stopped run resumes), then one table."""
+def replay(out: Path, grid: int = 1, days: list[str] | None = None, arr: str = "time") -> None:
+    """One file per contract-day under ``<out>.parts`` (a stopped run resumes), then one table.
+    Tick arrivals (``arr``) give each contract as many arrival instants over the days as the
+    clock's five-minute slots."""
     parts = out.with_suffix(".parts")
     parts.mkdir(parents=True, exist_ok=True)
-    jobs = [(d, r, str(parts), grid) for d in days or dev_days() for r in ROOTS]
+    run_days = list(days or dev_days())
+    rates = {r: 0.0 for r in ROOTS}
+    if arr != "time":
+        for r in ROOTS:
+            n_slots = len(arrivals(run_days[0], r, 5, 2, [1], 300.0)) // 2
+            rates[r] = keep_rate(run_days, r, arr, n_slots)
+            print(f"{r}: keep each {arr} tick with p = {rates[r]:.5f}", flush=True)
+    jobs = [(d, r, str(parts), grid, arr, rates[r]) for d in run_days for r in ROOTS]
     with ProcessPoolExecutor(12) as ex:
         for name in ex.map(one, jobs):
             print(name, flush=True)
@@ -283,8 +299,11 @@ def replay4(out: Path) -> None:
     replay(out, grid=4)
 
 
-def prereg_run(out: Path, days_file: str) -> None:
-    """The pre-registered replay on the days of ``days_file``; never on a test day."""
+def prereg_run(out: Path, days_file: str, arr: str = "time") -> None:
+    """The pre-registered replay on the days of ``days_file``; never on a test day. ``arr``: the
+    clock (registered 2026-12-13) or the registered tick mode (amendment of 2026-12-14)."""
+    if arr not in ("time", "move"):
+        raise SystemExit("registered arrivals: time or move")
     if days_file == "dev":
         days = list(dev_days())
     else:
@@ -293,7 +312,10 @@ def prereg_run(out: Path, days_file: str) -> None:
     used = set(test.read_text().split()) if test.exists() else set()
     if used & set(days):
         raise SystemExit(f"test days are not replayed again: {sorted(used & set(days))}")
-    replay(out, grid=5, days=days)
+    look = {"20261214"}  # look days (Amendment 1 of the registration): read alone, never mixed in
+    if look & set(days) and set(days) - look:
+        raise SystemExit("a look day cannot be part of the registered read")
+    replay(out, grid=5, days=days, arr=arr)
 
 
 def setting_rule(left: int, step: int, deadline_s: int) -> str:
@@ -663,8 +685,8 @@ def main(argv: list[str]) -> int:
         "prereg-table": prereg_table,
         "regime": regime,
     }
-    if len(argv) == 3 and argv[0] == "prereg-run":
-        prereg_run(Path(argv[1]), argv[2])
+    if len(argv) in (3, 4) and argv[0] == "prereg-run":
+        prereg_run(Path(argv[1]), argv[2], argv[3] if len(argv) == 4 else "time")
         return 0
     if len(argv) != 2 or argv[0] not in commands:
         print(__doc__)

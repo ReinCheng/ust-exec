@@ -4,7 +4,7 @@
 # refuses anything above $0; ust-exec itself never writes the data folder. Order: the order book
 # (wave D, MBO front + second contract, last 32 days), then L1 (wave B), then ust-alpha's
 # normalised layer and 1-minute flow (as the earlier session-only top-up did), then a read-only
-# status of the 18 registered fresh sessions. Log: ust-alpha/data/databento/topup_<UTC date>.log.
+# status of the 17 registered fresh sessions (12-14 is a look day). Log: ust-alpha/data/databento/topup_<UTC date>.log.
 set -u
 ALPHA=$HOME/Desktop/ust-alpha
 EXEC=$HOME/Desktop/ust-exec
