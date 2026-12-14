@@ -124,3 +124,11 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   test days). No data after 12-11 exists in the folder; a pull needs the owner's OK and a quote.
   NEXT: the expensive 3% (what separates orders where the cross saves a tick from those where it
   costs one), development days only; then sizes >= 10k.
+- 2026-12-13 night (owner): "why is B1 better, is the imbalance misleading?" -> `scripts/why_b1.py`
+  (+ `why_b1_page.py`): rule NX = B0 without the imbalance cross (identical until B0's first cross).
+  Of 4,738 B0 crosses (1k, RK, 30 min, dev): price moved exactly 1 tick before NX finished 88.1% ->
+  same price 99.8%; never moved 6.4% -> waiting 1 tick cheaper; ran 2+ ticks 5.5% -> crossing
+  cheaper 75%. Signal is right, but a 1-tick move is what the cross pays; the cross wins only on
+  2-tick runs. Cross costs 0.0092 tick/order [0.0040, 0.0144]; B0 0.0388, NX 0.0296, B1 0.0273.
+  The interactive page (`runs/why_b1/why_b1.html`) is PRIVATE: never commit it (calibration curve +
+  accuracy at the cross moments would let a reader estimate the threshold).
