@@ -103,24 +103,28 @@ from ustexec.sim import Policy, Sim, VOrder, next_mid_dir, run
 
 ROOTS = ("ZN", "ZF", "ZB", "UB")
 # The pre-registered read (research/PREREG_HOLD_2026-12-14.md): rules, simulator options (exact
-# wake-ups, aggressor fill records skipped), and the (world, size) cells. Frozen with that file.
+# wake-ups, aggressor fill records skipped), and the (world, size, clock) cells. Frozen with that
+# file. B1 is in every replay.
 PREREG_FILE = "research/PREREG_HOLD_2026-12-14.md"
 PREREG_RULES = (
     "B0",
-    "hyst180q25",
-    "hyst180q40",
-    "hyst3q25",
-    "hyst180",
     "hyst180q25s0",
+    "hyst180q25",
     "hyst005",
-    "hyst1",
-    "hq25w",
-    "hq25a",
+    "hyst180q40s0",
+    "hyst180q40",
+    "hyst180",
     "noimp",
     "fresh300",
 )
 PREREG_ACK = 10
-PREREG_CELLS = (("RK", 1.0), ("R0", 1.0), ("RK", 2.5), ("RK", 5.0))
+PREREG_CELLS = (
+    ("RK", 1.0, "exch"),
+    ("R0", 1.0, "exch"),
+    ("RK", 2.5, "exch"),
+    ("RK", 5.0, "exch"),
+    ("RK", 1.0, "recv"),
+)
 # strict fill eligibility: no trade-through and no arrival credit while orders are counted ahead
 STRICT: dict[str, float] = {"tt_needs_front": True, "lone_needs_front": True}
 # no credit from any order that arrives at our price, aggressor remainders included
@@ -180,6 +184,24 @@ VARIANTS: dict[str, dict[str, float]] = {
     "hyst1": {"hyst_s": 1.0},
     "hyst180q25s0": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0},
     "hyst3q25s0": {"hyst_s": 3.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0},
+    "hyst10q25s0": {"hyst_s": 10.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0},
+    "hyst30q25s0": {"hyst_s": 30.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0},
+    "hyst60q25s0": {"hyst_s": 60.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0},
+    "hyst600q25s0": {"hyst_s": 600.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0},
+    "hyst180q10s0": {"hyst_s": 180.0, "hyst_front": 0.10, "hyst_settle_ms": 0.0},
+    "hyst180q15s0": {"hyst_s": 180.0, "hyst_front": 0.15, "hyst_settle_ms": 0.0},
+    "hyst180q40s0": {"hyst_s": 180.0, "hyst_front": 0.40, "hyst_settle_ms": 0.0},
+    "hyst180q60s0": {"hyst_s": 180.0, "hyst_front": 0.60, "hyst_settle_ms": 0.0},
+    "hyst180q100s0": {"hyst_s": 180.0, "hyst_front": 1.00, "hyst_settle_ms": 0.0},
+    "hyst180q25s2": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 2.0},
+    "hyst180q25s10": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 10.0},
+    "hyst180q25s200": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 200.0},
+    "hyst180q25s1000": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 1000.0},
+    "hq25s0d2": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0, "horizon_s": 120.0},
+    "hq25s0d5": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0, "horizon_s": 300.0},
+    "hq25s0d10": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0, "horizon_s": 600.0},
+    "hq25s0nox": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0, **NOX},
+    "hq25s0strict": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_settle_ms": 0.0, **STRICT},
     "noimphq25": {"hyst_s": 180.0, "hyst_front": 0.25, "improve_wide": False},
     "hq25w": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_kind": 1},
     "hq25a": {"hyst_s": 180.0, "hyst_front": 0.25, "hyst_kind": 2},
@@ -394,8 +416,8 @@ def prereg(folder: Path, which: str) -> None:
         days = (REPO / "runs" / "test_days.txt").read_text().split()
     else:
         raise SystemExit("prereg <folder> dev|test")
-    for world, size_k in PREREG_CELLS:
-        replay(folder, size_k, 1, world, 1.0, PREREG_RULES, "exch", PREREG_ACK, days)
+    for world, size_k, clock in PREREG_CELLS:
+        replay(folder, size_k, 1, world, 1.0, PREREG_RULES, clock, PREREG_ACK, days)
 
 
 def table(folder: Path) -> None:

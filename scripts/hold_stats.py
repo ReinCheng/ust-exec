@@ -35,7 +35,13 @@ KEY = ["root", "day", "t_arr", "is_buy"]
 SRC = ["same", "through", "crossadd", "resid", "aggr", "bookout"]
 
 
-PRIMARY = "hyst180q25"  # the registered rule
+# research/PREREG_HOLD_2026-12-14.md: hypothesis, rule, baseline, the side that confirms it
+REGISTERED = (
+    ("H1", "hyst180q25s0", "B1", "below"),
+    ("H2", "hyst180q25", "B1", "below"),
+    ("H3", "B0", "B1", "above"),
+)
+FOMC_DAYS = ("20261208", "20261209")
 
 
 def load(path: Path, test_ok: bool = False) -> pd.DataFrame:
@@ -161,46 +167,86 @@ def family(paths: list[Path], base: str) -> None:
         print(f"{dd.columns[j]:16s} {mean[j]:+10.4f} {t_obs[j]:7.2f} {p1:11.4f} {pf:9.4f}")
 
 
-def verdict(o: pd.DataFrame, rule: str, base: str, want: str) -> str:
-    """One registered comparison: the difference, its intervals, and PASS / FAIL for ``want``
-    (``below``: the day-bootstrap interval lies below zero; ``above``: above zero)."""
-    w = o.pivot_table(index=KEY, columns="rule", values="cost_ticks")[[rule, base]].dropna()
-    d = w[rule] - w[base]
-    mean, dm, se, t, neg, n = day_stats(d)
-    lo, hi = boot(d)
-    tq = float(stats.t.ppf(0.975, n - 1))
-    ok = hi < 0 if want == "below" else lo > 0
-    return (
-        f"{rule} minus {base}: {mean:+.4f} tick, day bootstrap [{lo:+.4f}, {hi:+.4f}], t interval "
-        f"[{dm - tq * se:+.4f}, {dm + tq * se:+.4f}] (t = {t:.2f}), cheaper on {neg} of {n} days "
-        f"-> {'PASS' if ok else 'FAIL'}"
-    )
+def flip_p(by_day: np.ndarray) -> float:
+    """Exact two-sided sign-flip p of the day-level t statistic (every sign pattern of the days)."""
+    n = len(by_day)
+    if n > 20:
+        raise SystemExit("too many days for the exact sign-flip")
+    bits = ((np.arange(1 << n, dtype=np.int64)[:, None] >> np.arange(n)) & 1) * 2 - 1
+    m = bits @ by_day / n
+    var = (by_day**2).sum() / n - m**2
+    t = np.abs(m) / np.sqrt(np.maximum(var, 1e-30) / (n - 1))
+    t_obs = abs(by_day.mean()) / (by_day.std(ddof=1) / np.sqrt(n))
+    return float(np.mean(t >= t_obs - 1e-12))
 
 
 def prereg(folder: Path) -> None:
+    """Per file: the registered comparisons (PASS = the 95% day-bootstrap interval lies on the
+    registered side of zero; for H1 and H2 also Holm-adjusted exact sign-flip p < 0.05), then
+    every rule's cost, difference to B1 and tail, then the split by contract and by FOMC day."""
     for path in sorted(folder.glob("orders_*.parquet")):
         o = load(path, test_ok=True)
         days = sorted(o["day"].unique())
         kind = "development" if set(days) <= set(dev_days()) else "TEST"
-        n = o.pivot_table(index=KEY, columns="rule", values="cost_ticks").dropna().shape[0]
-        print(f"\n== {path.stem.removeprefix('orders_')}: {n} orders on {len(days)} {kind} days")
-        print("  H1 " + verdict(o, PRIMARY, "B1", "below"))
-        print("  H2 " + verdict(o, "B0", "B1", "above"))
-        print("  H3 " + verdict(o, PRIMARY, "B0", "below"))
-        print(
-            "  rule            cost   minus B1   >= 1 tick  >= 2 ticks   P95   P99  worst 5%  med s  90% s"
-        )
         w = o.pivot_table(index=KEY, columns="rule", values="cost_ticks").dropna()
         dur = o.pivot_table(index=KEY, columns="rule", values="dur_s").reindex(w.index)
+        print(
+            f"\n== {path.stem.removeprefix('orders_')}: {len(w)} orders on {len(days)} {kind} days"
+        )
+        rows = []
+        for hyp, rule, base, want in REGISTERED:
+            d = w[rule] - w[base]
+            mean, dm, se, t, neg, n = day_stats(d)
+            lo, hi = boot(d)
+            tq = float(stats.t.ppf(0.975, n - 1))
+            p = flip_p(d.groupby(level="day").mean().to_numpy())
+            rows.append(
+                (hyp, rule, base, want, mean, lo, hi, dm - tq * se, dm + tq * se, t, neg, n, p)
+            )
+        p12 = sorted(r[12] for r in rows[:2])
+        holm = {p12[0]: min(1.0, 2 * p12[0]), p12[1]: min(1.0, max(2 * p12[0], p12[1]))}
+        for hyp, rule, base, want, mean, lo, hi, tlo, thi, t, neg, n, p in rows:
+            ok = hi < 0 if want == "below" else lo > 0
+            adj = holm[p] if hyp in ("H1", "H2") else p
+            ok = ok and adj < 0.05
+            print(
+                f"  {hyp} {rule} minus {base}: {mean:+.4f} tick, day bootstrap [{lo:+.4f}, {hi:+.4f}], "
+                f"t interval [{tlo:+.4f}, {thi:+.4f}] (t = {t:.2f}), cheaper on {neg} of {n} days, "
+                f"sign-flip p {p:.4f}"
+                + (f" (Holm {adj:.4f})" if hyp in ("H1", "H2") else "")
+                + f" -> {'PASS' if ok else 'FAIL'}"
+            )
+        print(
+            f"  {'rule':14s} {'cost':>6s}  {'minus B1 [95% by day]':>27s}  days  >= 1 tick  >= 2 ticks"
+            "    P95    P99  worst 5%  med s  90% s"
+        )
         for name in w.columns:
             c = w[name].to_numpy()
+            d = w[name] - w["B1"]
+            lo, hi = boot(d) if name != "B1" else (0.0, 0.0)
+            neg = int((d.groupby(level="day").mean() < 0).sum())
             tail = np.sort(c)[int(0.95 * len(c)) :].mean()
             print(
-                f"  {name:14s} {c.mean():6.4f}  {c.mean() - w['B1'].mean():+8.4f}  "
-                f"{np.mean(c >= 1):9.2%}  {np.mean(c >= 2):10.2%}  {np.quantile(c, 0.95):5.2f} "
-                f"{np.quantile(c, 0.99):5.2f}  {tail:8.3f}  {dur[name].median():5.1f}  "
-                f"{dur[name].quantile(0.9):5.0f}"
+                f"  {name:14s} {c.mean():6.4f}  {d.mean():+.4f} [{lo:+.4f}, {hi:+.4f}]  "
+                f"{neg:2d}/{len(days)}  {np.mean(c >= 1):9.2%}  {np.mean(c >= 2):10.2%}  "
+                f"{np.quantile(c, 0.95):5.2f}  {np.quantile(c, 0.99):5.2f}  {tail:8.3f}  "
+                f"{dur[name].median():5.1f}  {dur[name].quantile(0.9):5.0f}"
             )
+        for hyp, rule, base, _want in REGISTERED:
+            d = w[rule] - w[base]
+            parts = []
+            for root, g in d.groupby(level="root"):
+                glo, ghi = boot(g)
+                parts.append(f"{root} {g.mean():+.4f} [{glo:+.4f}, {ghi:+.4f}]")
+            day = d.index.get_level_values("day")
+            fomc = d[day.isin(FOMC_DAYS)]
+            rest = d[~day.isin(FOMC_DAYS)]
+            split = (
+                f"; FOMC days {fomc.mean():+.4f} (n {len(fomc)}), other days {rest.mean():+.4f}"
+                if len(fomc)
+                else ""
+            )
+            print(f"  {hyp} by contract: " + "; ".join(parts) + split)
 
 
 def main(argv: list[str]) -> int:
