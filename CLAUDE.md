@@ -199,3 +199,28 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   `research/PREREG_HOLD_2026-12-14.md` (primary hyst180q25, exchange clock, exact wake-ups,
   aggressor fills skipped) committed BEFORE one read of the 13 test days
   (`patience.py prereg runs/prereg_hold_test test`).
+- 2026-12-14 04:20 THE REGISTERED TEST READ IS DONE: DO NOT READ THE 13 TEST DAYS AGAIN FOR THE HOLD
+  FAMILY (`runs/prereg_hold_test/RESULT.txt`; registration dff5975, pipeline unchanged). Primary
+  cell (RK, 1k, exchange clock), 43,264 orders: **H1 hold at the front minus B1 = -0.0023
+  [-0.0049, +0.0008], 10 of 13 days, p 0.17: FAIL. H2 with the 50 ms wait = -0.0020 [-0.0057,
+  +0.0020], 8 of 13: FAIL. H3 B0 minus B1 = +0.0087 [+0.0063, +0.0110], B1 cheaper 13 of 13:
+  PASS.** Development values were -0.0065, -0.0119, +0.0100. Receive clock: H2 rule +0.0094
+  (worse on 13 of 13 days); the wait alone +0.0013 (exch), +0.0139 (recv): the wait is dead.
+  Unconditional hold +0.0131 (was -0.0119). By contract H1: ZF -0.0104 and ZN -0.0053 repeat,
+  ZB -0.0011, UB +0.0078 (reversed); FOMC days +0.0017 against -0.0030. Tail cost repeats (1.30%
+  of orders >= 2 ticks worse against 0.36%). READING: B1 stays the reference for small patient
+  orders and saves about a fifth of B0's cost on the exchange clock (not 30%: every earlier cost
+  was 21-39% too low on the receive clock); NOTHING BEYOND B1 IS CONFIRMED; hold place NOT
+  recommended. Leads for NEW data only (fixed before the read, not registered hypotheses): hold
+  at the front in ZN/ZF only; 40% front fraction (`hyst180q40s0` -0.0041 [-0.0068, -0.0010]);
+  fresh level (`fresh300` -0.0069 [-0.0111, -0.0028] on test days, gone by 5 ms latency on dev).
+  Also done on dev: neighbours of the H1 rule smooth (`runs/s0`), latency 0.1-5 ms (front rule
+  flat at -0.006), front rule in NOX -0.0079 / strict -0.0065, deadlines (worse than B1 at 2 min),
+  selective crossing with queue place FAIL (cross loses from every queue place), markouts agree.
+  COMMITTED 2026-12-14 morning: `research/BEYOND_B1_2026-12-14.md` (the whole round, sections 1-12),
+  `scripts/hold_episodes.py`, `scripts/beyond_b1_page.py` (page `runs/beyond_b1/beyond_b1.html`,
+  private, rebuilt with the test read and inspected), trial ids `EXEC-BEYOND-*` (30 rows). Last
+  development rows: frozen 5k cell H1 -0.0063 / H2 -0.0122 / H3 +0.0089; frozen receive-clock cell
+  H1 -0.0056 / H2 -0.0016 n.s. / H3 +0.0118; 10k H1 rule -0.0060; latency 20 ms H1 rule -0.0054,
+  fresh300 +0.0033 n.s.; on the receive clock any wait before the place is checked removes the gain.
+  Do NOT pick the variant that would have passed and call it confirmed.
