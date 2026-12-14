@@ -1160,6 +1160,194 @@ def test_reload_waits_for_the_book_after_a_slice() -> None:
     slow = Policy("slow", theta=1.01, stop_ticks=1e9, slice_lots=4, reload_ms=5.0)
     a, b = run(recs(rows), T, [(3_000_000, True, 8)], [plain, slow], latency_ns=500_000)
     assert a.passive_qty == b.passive_qty == 4 and a.slice_t == b.slice_t == 9_000_000
-    assert (a.n_join, a.rest_px, a.join_t) == (2, 1000, 10_000_000)  # decided at 9 ms
-    assert (b.n_join, b.rest_px, b.join_t) == (2, 1000, 15_000_000)  # decided at 14 ms
+    # decided at 9 ms and at 14 ms; each join is stamped with the time it reached the book
+    # (until 2026-12-14 it carried the time of the next market event: 10 ms and 15 ms)
+    assert (a.n_join, a.rest_px, a.join_t) == (2, 1000, 9_500_000)
+    assert (b.n_join, b.rest_px, b.join_t) == (2, 1000, 14_500_000)
     assert a.ahead_qty == b.ahead_qty == 14  # both behind what is left of order 4
+
+
+def _events(rows: list[tuple[str, str, int, int, int, bool, float]]) -> np.ndarray:
+    """Rows (action, side, order id, price, size, last record of its event, time in ms)."""
+    out = np.zeros(len(rows), dtype=DT)
+    for i, (a, sd, o, px, q, last, ms) in enumerate(rows):
+        out[i] = (a.encode(), sd.encode(), o, px, q, F_LAST if last else 0, int(ms * 1e6))
+    return out
+
+
+CLIP = {"theta": 1.01, "stop_ticks": 1e9, "slice_lots": 4}
+
+
+def test_conserve_keeps_the_lots_our_fill_displaced_ahead_of_the_next_child() -> None:
+    """``conserve``: a print that filled our child did not fill the real order it filled in
+    history. Those lots stay, ahead of the next child at that price. Off by default."""
+    rows = [
+        *BASE,  # 1-3 ms; 8 lots, shown 4 at a time, arrive at 3 ms and join at 3.5 ms behind 15
+        ("A", "B", 4, 1000, 20),  # joins behind us
+        ("F", "B", 1, 1000, 10),
+        ("C", "B", 1, 1000, 10),
+        ("F", "B", 2, 1000, 5),
+        ("C", "B", 2, 1000, 5),
+        ("F", "B", 4, 1000, 6),  # 9 ms: our first child fills 4; history filled 6 lots of order 4
+        ("M", "B", 4, 1000, 14),  # the second child (9.5 ms) is behind what history left: 14
+        ("F", "B", 4, 1000, 14),
+        ("C", "B", 4, 1000, 14),
+        ("A", "B", 5, 1000, 30),  # behind us
+        ("F", "B", 5, 1000, 3),  # 14 ms: first in history's queue; 4 displaced lots are before us
+        ("M", "B", 5, 1000, 27),
+        ("F", "B", 5, 1000, 3),  # 16 ms
+        ("M", "B", 5, 1000, 24),
+    ]
+    pols = [
+        Policy("plain", **CLIP),  # type: ignore[arg-type]
+        Policy("lag", **CLIP, conserve=1),  # type: ignore[arg-type]
+        Policy("hold", **CLIP, conserve=2),  # type: ignore[arg-type]
+        Policy("gone", **CLIP, conserve=1, conserve_half_s=1e-6),  # type: ignore[arg-type]
+    ]
+    plain, lag, hold, gone = run(recs(rows), T, [(3_000_000, True, 8)], pols, latency_ns=500_000)
+    assert plain.rem == 0  # 4 + 3 + 1
+    for o in (lag, hold):
+        # the six lots at 14 and 16 ms: four go to the displaced lots, two to us
+        assert (o.rem, o.passive_qty, o.owe) == (2, 6, 0.0)
+        assert o.lag == {1000: 6.0}  # every lot we bought passively displaced one real lot
+    assert gone.rem == 0 and gone.cash == plain.cash  # their owners cancelled at once: as plain
+    # an order that shows everything has no later child: nothing changes
+    whole = {"theta": 1.01, "stop_ticks": 1e9}
+    a, b = run(
+        recs(rows),
+        T,
+        [(3_000_000, True, 8)],
+        [Policy("w", **whole), Policy("wc", **whole, conserve=2)],  # type: ignore[arg-type]
+        latency_ns=500_000,
+    )
+    assert (a.rem, a.cash, a.src) == (b.rem, b.cash, b.src)
+
+
+def test_conserve_after_the_level_breaks() -> None:
+    """The level where the first child filled is gone in history. Mode 1 joins the real touch one
+    tick lower and waits there for the displaced lots too; mode 2 joins the price where they
+    still stand, behind them; flow at the lower price trades with them first."""
+    rows = [
+        ("A", "B", 1, 1000, 4, True, 1.0),
+        ("A", "A", 3, 1200, 50, True, 2.0),
+        ("A", "B", 2, 900, 10, True, 3.0),  # 8 lots (4 shown) arrive at 3 ms, join 1000 behind 4
+        ("A", "B", 4, 1000, 6, True, 4.0),  # behind us
+        ("F", "B", 1, 1000, 4, False, 5.0),  # one seller of 10: the 4 ahead ...
+        ("C", "B", 1, 1000, 4, False, 5.0),
+        ("F", "B", 4, 1000, 6, False, 5.0),  # ... and 6 behind us: our child takes 4 of them
+        ("C", "B", 4, 1000, 6, True, 5.0),  # history: 1000 is empty, the bid is 900
+        ("F", "B", 2, 900, 5, True, 6.0),
+        ("M", "B", 2, 900, 5, True, 7.0),
+        ("F", "B", 2, 900, 5, True, 8.0),
+        ("C", "B", 2, 900, 5, True, 9.0),
+        ("A", "B", 6, 900, 20, True, 10.0),
+        ("F", "B", 6, 900, 6, True, 11.0),
+        ("M", "B", 6, 900, 14, True, 12.0),
+    ]
+    pols = [
+        Policy("plain", **CLIP),  # type: ignore[arg-type]
+        Policy("lag", **CLIP, conserve=1),  # type: ignore[arg-type]
+        Policy("hold", **CLIP, conserve=2),  # type: ignore[arg-type]
+    ]
+    plain, lag, hold = run(_events(rows), T, [(3_000_000, True, 8)], pols, latency_ns=500_000)
+    # plain: the second child joins 900 behind 10 lots and fills there: 4 at 10.0, 4 at 9.0
+    assert (plain.rem, plain.cash) == (0, 76.0)
+    # mode 1: same place, but the 4 displaced lots (now moved down to 900) trade before it
+    assert (lag.rem, lag.cash) == (2, 58.0)
+    assert lag.lag == {900: 6.0}
+    # mode 2: the second child joins 1000 behind the 4 displaced lots; the flow that history
+    # traded at 900 fills them, then the child, at 10.0: no better price than the first child
+    assert (hold.rem, hold.cash) == (0, 80.0)
+    assert hold.lag == {900: 8.0}
+
+
+def test_a_join_in_flight_is_dropped_when_its_child_fills_whole() -> None:
+    """The touch steps away and the child is being moved; before the move lands, the child fills
+    whole at its old price. The move finds nothing: the next child is decided afresh after the
+    fill, not delivered a fraction of the latency later."""
+    rows = [
+        ("A", "B", 1, 1000, 2, True, 1.0),
+        ("A", "A", 3, 1200, 50, True, 2.0),
+        ("A", "B", 2, 900, 10, True, 3.0),  # 8 lots (4 shown) arrive at 3 ms, join 1000 at 4 ms
+        ("F", "B", 1, 1000, 2, False, 4.5),
+        ("C", "B", 1, 1000, 2, True, 4.5),  # we are first at 1000
+        ("A", "B", 5, 1100, 7, True, 5.0),  # the bid steps up: a move to 1100 is sent, lands 6 ms
+        ("F", "B", 5, 1100, 7, False, 5.5),  # a seller takes the new bid ...
+        ("C", "B", 5, 1100, 7, False, 5.5),
+        ("A", "B", 6, 1000, 9, False, 5.5),
+        ("F", "B", 6, 1000, 9, False, 5.5),  # ... and 9 lots at 1000: our child fills whole
+        ("C", "B", 6, 1000, 9, True, 5.5),
+        ("A", "A", 8, 1300, 1, True, 5.9),
+        ("A", "A", 9, 1300, 1, True, 6.2),
+        ("A", "A", 10, 1300, 1, True, 6.8),
+    ]
+    o = run(_events(rows), T, [(3_000_000, True, 8)], [Policy("c", **CLIP)], 1_000_000)[0]  # type: ignore[arg-type]
+    assert o.passive_qty == 4 and o.slice_t == 5_500_000
+    # the next child was decided at 5.5 ms on the book of that moment (the bid is 900 again) and
+    # reached it at 6.5 ms; the move that was in flight would have put it at 1100 at 6.0 ms
+    assert (o.n_join, o.rest_px, o.join_t) == (2, 900, 6_500_000)
+
+
+def test_no_take_join_drops_a_child_that_would_arrive_as_a_taker() -> None:
+    from ustexec.sim import Sim, VOrder
+
+    for flag, filled in ((False, 10), (True, 0)):
+        sim = Sim(tick=T, latency_ns=1_000_000)
+        sim.book.add(1, True, 900, 30)
+        sim.book.add(2, False, 1000, 50)  # the other side now quotes our limit
+        pol = Policy("c", theta=1.01, stop_ticks=1e9, slice_lots=10, no_take_join=flag)
+        o = VOrder(pol, True, 30, 0, rem=30, pend_px=1000, pend_t=123)
+        sim._join(o)
+        assert (30 - o.rem, o.rest_px, o.disp) == (filled, 0, 0)
+
+
+def test_pace_is_sized_at_the_time_the_child_lands() -> None:
+    """The child's size depends on the time it reaches the book, not on the time of the market
+    event that comes next (which the order cannot know)."""
+    from ustexec.sim import Sim, VOrder
+
+    pol = Policy("p", 1.01, 99.0, slice_lots=10, pace_s=300.0, pace_turn_s=30.0)
+    sim = Sim(tick=1, latency_ns=0)
+    o = VOrder(pol, True, 100, 0, rem=100)
+    sim.now = int(285e9)  # the next market event is at 285 s ...
+    sim.act_t = int(150e9)  # ... but this child lands at 150 s
+    assert sim._display(o, 500) == 20
+    sim.act_t = 0
+    assert sim._display(o, 500) == 100
+
+
+def test_conserve_lets_an_arriving_order_trade_with_the_displaced_lots_first() -> None:
+    """After the level broke, the other side comes down to the price where our first child
+    filled. In the kind world that order trades with what stands there: the displaced lots, then
+    our child. In the world where a passive order never trades with a lone quote the level holds:
+    the displaced lots stay and the child waits behind them."""
+    rows = [
+        ("A", "B", 1, 1000, 4, True, 1.0),
+        ("A", "A", 3, 1200, 50, True, 2.0),
+        ("A", "B", 2, 900, 10, True, 3.0),  # 8 lots (4 shown) arrive at 3 ms, join 1000 behind 4
+        ("A", "B", 4, 1000, 6, True, 4.0),
+        ("F", "B", 1, 1000, 4, False, 5.0),
+        ("C", "B", 1, 1000, 4, False, 5.0),
+        ("F", "B", 4, 1000, 6, False, 5.0),  # our first child takes 4 of these 6
+        ("C", "B", 4, 1000, 6, True, 5.0),  # history: bid 900, ask 1200; 4 displaced lots at 1000
+        ("A", "A", 7, 1000, 7, True, 7.0),  # a passive seller arrives at 1000
+        ("A", "A", 8, 1300, 1, True, 8.0),
+    ]
+    kind = {**CLIP, "conserve": 2}
+    harsh = {**CLIP, "conserve": 2, "crossadd_credit": 0.0, "resid_sure": True}
+    lagk = {**CLIP, "conserve": 1}
+    a, b, c = run(
+        _events(rows),
+        T,
+        [(3_000_000, True, 8)],
+        [Policy("kind", **kind), Policy("harsh", **harsh), Policy("lag", **lagk)],  # type: ignore[arg-type]
+        latency_ns=500_000,
+    )
+    # hold, kind world: the second child rests at 1000 behind the 4 displaced lots; of the
+    # seller's 7 lots, 4 trade with them and 3 with the child
+    assert (a.rest_px, a.passive_qty, a.cash, a.owe, a.lag) == (1000, 7, 70.0, 0.0, {})
+    # hold, harsh world: nothing trades, the level holds with the displaced lots first in line
+    assert (b.rest_px, b.passive_qty, b.owe, b.lag) == (1000, 4, 4.0, {1000: 4.0})
+    # lag, kind world: the second child waits at the real touch (900); the seller's lots trade
+    # with the displaced lots at 1000, which are gone
+    assert (c.rest_px, c.passive_qty, c.owe, c.lag) == (900, 4, 0.0, {})

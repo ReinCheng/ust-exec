@@ -126,11 +126,12 @@ def _unit_hash(o: VOrder) -> float:
 _M64 = 0xFFFFFFFFFFFFFFFF
 
 
-def _unit_hash64(o: VOrder) -> float:
-    """A repeatable pseudo-random number in [0, 1) for a parent order and its resting price. It does
-    not depend on the rule, the join count or the shown size, so twin rules share it and a rule
-    cannot redraw by cancelling and re-joining."""
-    x = (o.t_arr ^ (o.rest_px * 0x9E3779B97F4A7C15) ^ (o.total << 1) ^ int(o.is_buy)) & _M64
+def _unit_hash64(o: VOrder, px: int = 0) -> float:
+    """A repeatable pseudo-random number in [0, 1) for a parent order and its resting price (or
+    ``px``). It does not depend on the rule, the join count or the shown size, so twin rules share
+    it and a rule cannot redraw by cancelling and re-joining."""
+    rest = px or o.rest_px
+    x = (o.t_arr ^ (rest * 0x9E3779B97F4A7C15) ^ (o.total << 1) ^ int(o.is_buy)) & _M64
     x = (x + 0x9E3779B97F4A7C15) & _M64
     x = ((x ^ (x >> 30)) * 0xBF58476D1CE4E5B9) & _M64
     x = ((x ^ (x >> 27)) * 0x94D049BB133111EB) & _M64
@@ -261,6 +262,30 @@ class Policy:
     cancel_advances: bool = True  # STRESS when False: cancels ahead of us do not move us up
     absorb: bool = False  # STRESS: hidden size must first absorb sell flow at the first slice price
     fill_haircut: float = 1.0  # STRESS: credit only this fraction of each eligible print to us
+    # STRESS, conserve > 0 (2026-12-14, from three reviews): traded volume is conserved. A print
+    # that fills our order did not fill the real orders it filled in history: those lots stay in
+    # the book ("displaced" lots, kept per parent by price). They stand ahead of every later child
+    # of the parent that rests at their price or a worse one, so that child is filled only after
+    # flow has traded through them. Flow that traded at a worse price in history trades with them
+    # first, and the real lots it filled there stand instead (the displaced lots move down). An
+    # order that arrives on the other side at a price they cross trades with them by the fill
+    # world's own rule for an order alone at its price (aggressor remainders for certain, passive
+    # orders by the lone_kappa draw of that price, times crossadd_credit), before our child.
+    # A parent that shows everything in one order is unchanged.
+    # 1 ("lag"): a new child joins the real touch and waits there for the displaced lots too.
+    # 2 ("hold"): while displaced lots stand at a price better than the real touch on our side,
+    # the level we bought at has not broken: a new child joins that price, behind them, and rests
+    # there even if the real other side has come down to it.
+    # FIFO books only. The rule never sees the displaced lots except through that join price.
+    conserve: int = 0
+    conserve_half_s: float = 0.0  # ... their owners cancel with this half-life (0 = never)
+    # STRESS: a child whose limit is marketable when it lands is not filled as a taker: it is
+    # dropped and decided again (those fills exist only because the market moved the order's way
+    # while it was in flight, with no other taker in the race).
+    no_take_join: bool = False
+    # Debit the real order that filled us by arriving at our price, so that the same lots cannot
+    # be taken again by this parent (always done with resid_sure; the "full" world does not).
+    debit_adds: bool = False
     # Calibrated lone-quote fills: when our order is alone at its price and an opposite order arrives
     # there, the level "breaks" (we are filled, as history went on) with probability
     # lone_kappa[bin of I], I = our shown size / (our shown size + far size); otherwise it "holds"
@@ -342,6 +367,9 @@ class VOrder:
     behind_ref: int = 0  # our side's best price when we chose to rest one tick behind it (0 = not)
     pend_ref: int = 0  # behind_ref decided with a pending join
     pend_q: int = 0  # own-side touch size seen when a join was decided (for the slice size)
+    pend_hold: bool = (
+        False  # conserve 2: the pending join goes to a price where displaced lots stand
+    )
     arm_t: int = 0  # time the cross trigger first held (confirm_ms)
     arm_px: int = 0
     switched: bool = False  # the duration controller has handed the order to B0 mode
@@ -389,6 +417,13 @@ class VOrder:
     level0: int = -1
     lone_behind: int = 0
     thru_behind: int = 0
+    lag: dict[int, float] = field(default_factory=dict)  # conserve: displaced lots by price
+    owe: float = 0.0  # conserve: displaced lots that stand ahead of the current child
+    lag_t: int = 0  # conserve: time of the last decay of the displaced lots
+    # Diagnostics (no effect on the replay): the debit on a real order that was released because
+    # the order changed price or grew, and the lots this parent then traded with it again
+    released: dict[int, int] = field(default_factory=dict)
+    reuse: int = 0
     abs_px: int = 0  # absorb stress: price of the first passive slice fill
     abs_debt: int = 0  # absorb stress: hidden lots still to be absorbed at abs_px
     taken: dict[tuple[bool, int], tuple[Level, int]] = field(
@@ -450,6 +485,9 @@ class Sim:
     dvol_t: dict[bool, int] = field(default_factory=lambda: {True: 0, False: 0})
     flow: Flow = field(default_factory=Flow)
     now: int = 0  # current replay time (ns)
+    # Time at which the action being executed reached the book (0 = none). ``now`` is then already
+    # the time of the next event, which the action must not know (pace, reload, join time).
+    act_t: int = 0
     # Exchange clock only (run(ts_event=...)): receive time of the last event read, 0 = receive clock
     recv_now: int = 0
     # Decide again as soon as an action has reached the exchange, on the book known then, instead
@@ -482,10 +520,11 @@ class Sim:
         return self.latency_ns + max(0, self.recv_now - ts)
 
     # ----- liquidity taking -------------------------------------------------------------------
-    def _took_change(self, oid: int, new_size: int) -> None:
+    def _took_change(self, oid: int, new_size: int, lost: bool = False) -> None:
         """A real order that virtual orders took from was reduced, cancelled or lost its place:
         release the part of their debit that no longer exists, so fresh liquidity at the level is
-        not blocked by an old debit."""
+        not blocked by an old debit. ``lost``: the order changed price or grew (its lots are
+        still there); the released lots are remembered for the ``reuse`` diagnostic."""
         lst = self.takers.get(oid)
         if not lst:
             return
@@ -493,6 +532,8 @@ class Sim:
             have, key = o.took.get(oid, (0, (False, 0)))
             keep = min(have, new_size)
             if keep < have:
+                if lost:
+                    o.released[oid] = o.released.get(oid, 0) + have - keep
                 t = o.taken.get(key)
                 if t is not None:
                     o.taken[key] = (t[0], max(0, t[1] - (have - keep)))
@@ -531,6 +572,10 @@ class Sim:
             if free <= 0:
                 continue
             use = min(free, need)
+            if o.released and oid in o.released:
+                again = min(use, o.released[oid])
+                o.reuse += again
+                o.released[oid] -= again
             if had == 0:
                 self.takers.setdefault(oid, []).append(o)
             o.took[oid] = (had + use, (is_bid, px))
@@ -628,6 +673,11 @@ class Sim:
                     # The shown slice is done: it is no longer in the book until the next slice joins.
                     o.slice_t = self.t_rec
                     self._cancel_rest(o)
+                    if o.pend_kind == "join":
+                        # A move of this child was in flight: it finds nothing to move. The next
+                        # child is a new order, decided after this event (three reviews, 12-14:
+                        # the join used to land as a fresh child a fraction of the latency later).
+                        o.pend_kind = ""
 
     def _cancel_rest(self, o: VOrder) -> None:
         for oid in o.ahead:
@@ -644,6 +694,165 @@ class Sim:
         o.rest_px = 0
         o.top = False
         o.cf = {}
+
+    # ----- conserve stress (displaced lots) -----------------------------------------------------
+    def _lag_decay(self, o: VOrder, ts: int) -> None:
+        """Owners of displaced lots cancel with half-life ``conserve_half_s``."""
+        half = o.policy.conserve_half_s
+        if half <= 0:
+            return
+        if ts > o.lag_t and (o.lag or o.owe > 0):
+            f = 0.5 ** ((ts - o.lag_t) / (half * 1e9))
+            o.owe *= f
+            for px in list(o.lag):
+                v = o.lag[px] * f
+                if v < 0.01:
+                    del o.lag[px]
+                else:
+                    o.lag[px] = v
+        o.lag_t = max(o.lag_t, ts)
+
+    def _lag_shift(self, o: VOrder, px: int, n: float) -> float:
+        """``n`` lots of flow traded at ``px`` on our side in history. With displaced lots standing
+        at better prices that flow trades with them first, and the real lots it filled at ``px``
+        stand instead: move up to ``n`` displaced lots from the best prices to ``px``."""
+        self._lag_decay(o, self.t_rec)
+        moved = 0.0
+        while n - moved > 1e-9 and o.lag:
+            best = max(o.lag) if o.is_buy else min(o.lag)
+            if not ((best > px) if o.is_buy else (best < px)):
+                break
+            take = min(o.lag[best], n - moved)
+            if o.lag[best] - take > 1e-9:
+                o.lag[best] -= take
+            else:
+                del o.lag[best]
+            moved += take
+        if moved > 0:
+            o.lag[px] = o.lag.get(px, 0.0) + moved
+        return moved
+
+    def _lag_drop(self, o: VOrder, px: int, n: float) -> None:
+        """``n`` displaced lots at ``px`` have traded with an order that arrived there: gone."""
+        left = o.lag.get(px, 0.0) - n
+        if left > 1e-9:
+            o.lag[px] = left
+        else:
+            o.lag.pop(px, None)
+
+    def _lag_ahead(self, o: VOrder, px: int) -> float:
+        """Displaced lots standing at ``px`` or better: ahead of a child that joins at ``px``."""
+        return sum(v for q, v in o.lag.items() if ((q >= px) if o.is_buy else (q <= px)))
+
+    def _lag_touch(self, o: VOrder) -> int:
+        """The best price, better than the real touch on our side, at which displaced lots stand
+        (0 = none): the touch of this parent's own book while the level it bought at holds."""
+        own = self.book.best_bid if o.is_buy else self.book.best_ask
+        best = 0
+        if own:
+            for q, v in o.lag.items():
+                beyond = (q > own) if o.is_buy else (q < own)
+                if v >= 0.5 and beyond and (best == 0 or ((q > best) if o.is_buy else (q < best))):
+                    best = q
+        return best
+
+    def _lone_ok(self, o: VOrder, px: int) -> bool:
+        """This parent's one draw for ``px`` (lone_kappa with resid_sure): does a level that
+        stands alone there break when the other side arrives at it?"""
+        kap = o.policy.lone_kappa
+        if kap is None:
+            return True
+        ok = o.lone_draw.get(px)
+        if ok is None:
+            far_q = self._far_beyond(o, px)
+            i = o.rem / (o.rem + far_q) if far_q > 0 else 1.0
+            ok = _unit_hash64(o, px) < kap[min(len(kap) - 1, int(i * len(kap)))]
+            o.lone_draw[px] = ok
+        return ok
+
+    def _cross_add_conserve(
+        self, o: VOrder, is_bid: bool, px: int, size: int, oid: int, resid: bool
+    ) -> None:
+        """``on_cross_add`` for a parent with displaced lots (conserve). The arriving order trades
+        down this parent's side in price-time order: the displaced lots ahead of our child, the
+        child, then the displaced lots behind it and below it. Whether it trades at all is the
+        fill world's rule for an order alone at the best of those prices."""
+        p = o.policy
+        buy = o.is_buy
+        self._lag_decay(o, self.t_rec)
+        prices = sorted(
+            (q for q, v in o.lag.items() if v >= 0.5 and ((px <= q) if buy else (px >= q))),
+            reverse=buy,
+        )
+        child = o.rest_px != 0 and ((px <= o.rest_px) if buy else (px >= o.rest_px))
+        if not prices and not child:
+            return
+        top = o.rest_px if child else prices[0]
+        if prices and ((prices[0] > top) if buy else (prices[0] < top)):
+            top = prices[0]
+        if p.resid_sure and resid:
+            credit = size  # demonstrated marketable volume
+        else:
+            if p.lone_adverse or (p.lone_kappa is not None and not p.resid_sure):
+                raise NotImplementedError("conserve: RK, R0, full and PR fill worlds only")
+            if not self._lone_ok(o, top):
+                return  # that level holds: the order would not have been sent there
+            credit = int(size * p.crossadd_credit)
+        used = 0
+        for q in prices:  # 1. the displaced lots ahead of the child (all of them without one)
+            if credit <= 0:
+                break
+            lots = o.lag.get(q, 0.0)
+            if child:
+                if (q < o.rest_px) if buy else (q > o.rest_px):
+                    break
+                if q == o.rest_px:
+                    lots = min(lots, o.owe)
+            take = min(credit, int(lots + 0.5))
+            if take > 0:
+                self._lag_drop(o, q, take)
+                credit -= take
+                used += take
+                if o.rest_px and ((q >= o.rest_px) if buy else (q <= o.rest_px)):
+                    o.owe = max(0.0, o.owe - take)
+        if child and credit > 0 and not (p.lone_needs_front and o.ahead_qty > 0):  # 2. the child
+            n = min(credit, o.disp if o.disp > 0 else credit, o.rem)
+            if n > 0:
+                if o.ahead_qty > 0:
+                    o.lone_behind += n
+                self._fill(o, o.rest_px, n, passive=True, src="resid" if resid else "crossadd")
+                o.lone_fill += n
+                credit -= n
+                used += n
+        if credit > 0 and o.rest_px == 0:  # 3. what stood behind the child, and below it
+            for q in prices:
+                take = min(credit, int(o.lag.get(q, 0.0) + 0.5))
+                if take > 0:
+                    self._lag_drop(o, q, take)
+                    credit -= take
+                    used += take
+        if used > 0 and (p.resid_sure or p.debit_adds) and oid:
+            self._take_order(o, is_bid, px, oid, used)
+
+    def _print_fill(self, o: VOrder, px: int, size: int, credit: int, cap: int, src: str) -> None:
+        """A print of ``size`` lots at ``px`` has reached our resting order; ``credit`` of them may
+        fill it. Under ``conserve`` the displaced lots ahead of the order trade first."""
+        if not o.policy.conserve:
+            self._fill(o, o.rest_px, min(credit, cap), passive=True, src=src)
+            return
+        self._lag_decay(o, self.t_rec)
+        pay = min(size, int(o.owe + 0.5))
+        if pay > 0:
+            o.owe = max(0.0, o.owe - pay)
+            self._lag_shift(o, px, pay)
+        q = min(credit - pay, cap, o.rem)
+        if q > 0:
+            self._fill(o, o.rest_px, q, passive=True, src=src)
+            o.lag[px] = o.lag.get(px, 0.0) + q  # the real lots this flow filled in history stay
+        else:
+            q = 0
+        if size - pay - q > 0 and o.lag:
+            self._lag_shift(o, px, size - pay - q)
 
     def _display(self, o: VOrder, touch_q: int) -> int:
         """Shown size for a new child (0 = show the whole remainder)."""
@@ -663,7 +872,7 @@ class Sim:
         else:
             return 0
         if p.pace_s > 0:
-            left_ns = int(p.pace_s * 1e9) - (self.now - o.t_arr)
+            left_ns = int(p.pace_s * 1e9) - ((self.act_t or self.now) - o.t_arr)
             if left_ns <= 0:
                 return 0  # late: show what is left
             turns = max(1.0, left_ns / (p.pace_turn_s * 1e9))
@@ -678,8 +887,13 @@ class Sim:
             own = self.book.best_bid if o.is_buy else self.book.best_ask
             o.top = own == 0 or ((px > own) if o.is_buy else (px < own))
         o.rest_px = px
-        o.join_t = self.now
+        o.join_t = self.act_t or self.now
         o.lone_fill = 0
+        if o.lag:  # conserve: the displaced lots at this price or better are ahead of the child
+            self._lag_decay(o, o.join_t)
+            o.owe = self._lag_ahead(o, px)
+        else:
+            o.owe = 0.0
         o.ahead = dict(lvl.orders) if lvl is not None else {}
         o.ahead_qty = lvl.qty if lvl is not None else 0
         o.hyst_t = 0  # a new resting order: a hold given up at the old price does not carry over
@@ -695,6 +909,12 @@ class Sim:
         ``at`` forces the price (for example one tick inside a wide spread)."""
         bk = self.book
         px = at or (bk.best_bid if o.is_buy else bk.best_ask)
+        o.pend_hold = False
+        if o.policy.conserve == 2 and o.lag and px:
+            self._lag_decay(o, ts)
+            hold = self._lag_touch(o)  # the level we bought at still stands: that is the touch
+            if hold and ((hold >= px) if o.is_buy else (hold <= px)):
+                px, o.pend_hold = hold, True
         o.pend_kind, o.pend_t = "join", ts + delay
         o.pend_px, o.pend_ref, o.pend_q = px, 0, bk.level_qty(o.is_buy, px) if px else 0
         late = o.policy.behind_max_s > 0 and ts - o.t_arr >= int(o.policy.behind_max_s * 1e9)
@@ -734,10 +954,16 @@ class Sim:
             self._cancel_rest(o)
             return
         far = self.book.best_ask if o.is_buy else self.book.best_bid
+        if o.pend_hold:
+            far = 0  # conserve 2: in this parent's book the level still stands; the child rests
         if far and (
             (px >= far) if o.is_buy else (px <= far)
         ):  # the book moved: limit is marketable
             self._cancel_rest(o)
+            if o.policy.no_take_join:  # STRESS: no fill as a taker; the child is decided again
+                o.disp = 0
+                o.slice_t = self.act_t or self.now
+                return
             shown = self._display(o, o.pend_q)  # 0 = the whole remainder is one child
             child = shown or o.rem  # take at most the child we planned to show
             got = self._sweep(o, px, child)
@@ -753,7 +979,7 @@ class Sim:
                     # The child is done: nothing rests; the next child is a new order, decided
                     # afresh after this event like a slice that filled passively.
                     o.disp = 0
-                    o.slice_t = self.now
+                    o.slice_t = self.act_t or self.now
                     return
                 # Part of the child traded: only what is left of this child rests at its limit.
                 o.behind_ref = o.pend_ref
@@ -772,7 +998,11 @@ class Sim:
         self.dvol[is_bid] = self.dvol[is_bid] * decay + size
         self.dvol_t[is_bid] = ts
         for o in self.active:
-            if o.rest_px == 0 or o.is_buy != is_bid or o.rem <= 0:
+            if o.is_buy != is_bid or o.rem <= 0:
+                continue
+            if o.rest_px == 0:
+                if o.lag:  # conserve: flow also trades with the displaced lots between children
+                    self._lag_shift(o, px, size)
                 continue
             if self.kalgo and px == o.rest_px:
                 continue  # allocated per match in on_match
@@ -832,30 +1062,37 @@ class Sim:
                     cut = min(size, o.ahead[oid])
                     o.ahead[oid] -= cut
                     o.ahead_qty -= cut
+                    if o.lag:
+                        self._lag_shift(o, px, size)
                 elif o.ahead_qty <= 0:
-                    self._fill(o, o.rest_px, min(credit, cap), passive=True, src="same")
+                    self._print_fill(o, px, size, credit, cap, "same")
                 elif not p.cancel_advances and not o.ahead:
                     # only phantom (cancelled) size is ahead: prints consume it first
                     use = min(size, o.ahead_qty)
                     o.ahead_qty -= use
                     if size - use > 0 and o.ahead_qty <= 0:
-                        self._fill(o, o.rest_px, min(credit - use, cap), passive=True, src="same")
+                        self._print_fill(o, px, size - use, credit - use, cap, "same")
+                elif o.lag:
+                    self._lag_shift(o, px, size)
             elif ((px < o.rest_px) if o.is_buy else (px > o.rest_px)) and not (
                 p.tt_needs_front and o.ahead_qty > 0
             ):
                 if o.ahead_qty > 0:
                     o.thru_behind += min(credit, cap, o.rem)
-                self._fill(o, o.rest_px, min(credit, cap), passive=True, src="through")
+                self._print_fill(o, px, size, credit, cap, "through")
+            elif o.lag:
+                self._lag_shift(o, px, size)
             if sliced and o.rest_px == 0 and o.rem > 0 and not o.pend_kind:
                 o.need_slice = True  # decide the next slice once this exchange event is complete
 
-    def _far_beyond(self, o: VOrder) -> int:
-        """Size at the nearest far-side level strictly beyond our resting price, net of what this
-        order has already taken there (0 if there is none)."""
+    def _far_beyond(self, o: VOrder, at: int = 0) -> int:
+        """Size at the nearest far-side level strictly beyond our resting price (or ``at``), net of
+        what this order has already taken there (0 if there is none)."""
         far_bid = not o.is_buy
         side = self.book.bids if far_bid else self.book.asks
+        rest = at or o.rest_px
         for px in self.book.prices(far_bid):
-            if (px > o.rest_px) if o.is_buy else (px < o.rest_px):
+            if (px > rest) if o.is_buy else (px < rest):
                 q = self._avail(o, far_bid, px, side[px])
                 if q > 0:
                     return q
@@ -944,7 +1181,12 @@ class Sim:
         if ts:
             self.t_rec = ts
         for o in self.active:
-            if o.rest_px == 0 or o.is_buy == is_bid or o.rem <= 0:
+            if o.is_buy == is_bid or o.rem <= 0:
+                continue
+            if o.lag:  # conserve: the displaced lots this parent left in the book trade too
+                self._cross_add_conserve(o, is_bid, px, size, oid, resid)
+                continue
+            if o.rest_px == 0:
                 continue
             if (px <= o.rest_px) if o.is_buy else (px >= o.rest_px):
                 p = o.policy
@@ -986,7 +1228,11 @@ class Sim:
                         o.lone_behind += q
                     self._fill(o, o.rest_px, q, passive=True, src="resid" if resid else "crossadd")
                     o.lone_fill += q
-                    if p.resid_sure and oid:
+                    if o.released and oid in o.released:
+                        again = min(q, o.released[oid])
+                        o.reuse += again
+                        o.released[oid] -= again
+                    if (p.resid_sure or p.debit_adds) and oid:
                         self._take_order(o, is_bid, px, oid, q)
                 if o.disp == 0 and o.policy.slice_frac + o.policy.slice_lots > 0 and o.rem > 0:
                     o.need_slice = True
@@ -1062,6 +1308,7 @@ class Sim:
         rem0, px0 = o.rem, o.pend_px
         if o.tr is not None:
             self.t_rec = due
+        self.act_t = due
         if kind == "ioc":
             p = o.policy
             keep = (p.keep_on_miss or p.partial_keep) and o.rest_px != 0
@@ -1082,10 +1329,14 @@ class Sim:
             self._cancel_rest(o)
             self._sweep(o, None)
         elif kind == "join":
-            self._join(o)
+            if (
+                o.rem > 0
+            ):  # (an order that finished while its join was in flight has nothing to rest)
+                self._join(o)
         elif kind == "pull":
             self._cancel_rest(o)
             o.pulled_t = ts
+        self.act_t = 0
         if o.tr is not None:
             px = px0 if kind in ("ioc", "join") else 0
             o.tr.append(("act", due, kind, px, rem0 - o.rem, o.rest_px, o.ahead_qty, o.rem))
@@ -1831,7 +2082,7 @@ def run(
                 sim.on_change(oid, new_sz if kept else 0, fill=m_fill and kept)
             if oid in sim.takers:
                 kept = loc is not None and loc[1] == new_px and new_sz <= old
-                sim._took_change(oid, new_sz if kept else 0)
+                sim._took_change(oid, new_sz if kept else 0, lost=not kept)
             if sim.active and loc is not None and loc[1] != new_px:
                 sim.on_cross_add(side[k] == b"B", new_px, new_sz, oid, oid in ev_aggr, int(ts_a[k]))
         elif a == b"R":

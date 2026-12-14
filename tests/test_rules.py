@@ -41,10 +41,24 @@ def test_b2_shows_a_small_order_whole(desk: tuple[float, float]) -> None:
 def test_b2_clips_and_paces_a_large_order(desk: tuple[float, float]) -> None:
     clip = rules.b2_clip("ZF")
     p = rules.b2("ZF", 10 * clip, 600.0, "full")
-    assert p.slice_lots == clip
+    assert p.slice_lots == clip and p.reload_ms == 0.0
     assert p.pace_s == rules.B2_PACE * 600.0 and p.pace_turn_s == rules.B2_TURN_S
     assert p.cross_stages == rules.b2("ZF", 1, 600.0, "full").cross_stages
     assert rules.b2("ZF", int(rules.B2_WHOLE * clip) + 1, 600.0, "full").slice_lots == clip
+    # with the crossing window open from the start there is nothing to hide: one child
+    short = rules.b2("ZF", 10 * clip, rules.B2_CLIP_MIN_S, "full")
+    assert short.slice_lots == 0 and short.pace_s == 0.0 and short.reload_ms == 0.0
+    assert rules.b2("ZF", 10 * clip, rules.B2_CLIP_MIN_S + 1, "full").slice_lots == clip
+
+
+def test_b0c_is_the_desk_rule_with_a_display_cap(desk: tuple[float, float]) -> None:
+    theta, stop = desk
+    cap = round(rules.B0C_CLIP_K * 1000 / rules.DV01_USD["ZN"])
+    p = rules.b0c("ZN", 5 * cap, 300.0, "full")
+    assert (p.name, p.theta, p.stop_ticks, p.slice_lots) == ("B0C", theta, stop, cap)
+    assert not p.improve_wide and p.cross_stages == () and p.pace_s == 0.0
+    assert rules.b0c("ZN", int(rules.B2_WHOLE * cap), 300.0, "full").slice_lots == 0  # plain B0
+    assert rules.b0c("ZN", 5 * cap, rules.B2_CLIP_MIN_S, "full").slice_lots == 0  # no time: B0
 
 
 def test_b2_clip_is_a_dv01_size(desk: tuple[float, float]) -> None:

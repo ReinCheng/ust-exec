@@ -69,11 +69,31 @@ turn of the schedule being 10, 20 or 40 s, with the three-stage time-left cross 
 child is decided 5 ms after the last one filled, on the book as it stands after the trades that
 filled it); C5 and C5TL3 are the same clip with no pace, C5R5TL3 with the 5 ms wait only.
 
+Family ``final``: B0, B1, the complete rule B2 and, for orders above 15k, the cautious mode B0C
+(ustexec.rules), at 30 s to 30 min; at 2, 5 and 30 min also B2l, B2v, B0Cl, B0Cv = the same rules
+with traded volume conserved (``Policy.conserve`` 1 and 2, see ``cons``), and B2w, B2wv = B2 that
+decides the next clip 5 ms after the last one filled (a variant, not the rule).
 Family ``lite``: B0, B1, C5, C10, B0C10 and C10TL of the large family, for the other fill worlds.
 Family ``tiny``: B0, B1 and TL3 with 1, 2 and 5 seconds allowed, and crossing at once.
 Family ``stress``: B0, B1, C5, C10 and B0C10 at 30 minutes, each also with half of every print
 that would fill it (h), with cancels ahead not moving it up (n), and, for the capped ones, with
 the absorb stress (a).
+
+Family ``cons`` (the volume-conserving stress, after three reviews on 2026-12-14): a print that
+fills our child did not fill the real orders it filled in history; those "displaced" lots stay in
+the book, ahead of the parent's later children (``Policy.conserve``). Suffix l: the later children
+join the real touch and wait there for the displaced lots too; v: they join the price at which
+displaced lots still stand while it is inside the real spread (the level has not broken yet);
+v10, v60: the owners of the displaced lots cancel with a half-life of 10 or 60 s; x: a child that
+would arrive as a taker gets nothing and is decided again. B0v and B1v show that a rule with one
+child is not touched by the stress. Family ``consl``: the main rules of ``cons`` only.
+
+Family ``check`` (is the benchmark handicapped?): B0x and B0C10x = the imbalance without our own
+size; B0f, B1f = an order left alone above its side follows the market down after 200 ms; B0L =
+B0 crossing with a limit and re-joining at once; suffix d = the real order that filled us by
+arriving at our price is debited (the "full" world does not do it by itself). Family ``checkv``:
+the follow step (B0f, B1f, and the 5k clip with it, C5f) as replayed and with traded volume
+conserved (v: level holding, l: lag), 30 minutes.
 
 Worlds: RK (central), R0 (aggressor remainders only), full (every order that arrives at our lone
 price trades with us: the kind world for an order left alone at its price), PR (prints only: no
@@ -85,9 +105,13 @@ large_cap_dev.py).
   table    <orders.parquet> [contract]
   sources  <orders.parquet>
   ladder   <folder> <world> <allowed_s> <rule,rule,...>   one line per order size and rule
-  prereg   <folder> dev|test    the final family (B0, B1, B2) in the registered cells; ``test``
-           reads the test days: once, and only after the registration file exists
-  verdict  <folder>             the registered statistics of a ``prereg`` folder
+  matrix   <folder> <family prefix> <size_k> <allowed_s> <rule,rule,...>   one block per world
+  prereg   <folder> dev|fresh   the final family (B0, B1, B2) in the registered cells; ``fresh``
+           reads the sessions listed in runs/fresh_days.txt (all after 2026-12-11): once, and only
+           after the registration file exists. The 13 test days of November 23 to December 11
+           have been read four times and are refused.
+  verdict  <folder>             the registered statistics of every final cell in a folder
+  trials   <date> <folder>...   ledger rows for research/trials.csv, one per cell and rule (csv)
 """
 
 from __future__ import annotations
@@ -107,13 +131,25 @@ from replay_b0 import arrivals
 
 from ustexec.lifetime import dev_days, lots_for
 from ustexec.mbo import REPO, load_day, load_event_ts
-from ustexec.rules import PRORATA, TICK, b2, rule
+from ustexec.rules import (
+    B0C_CLIP_K,
+    B2_RELOAD_MS,
+    B2_WHOLE,
+    PRORATA,
+    TICK,
+    b0c,
+    b2,
+    b2_clip,
+    rule,
+)
 from ustexec.sim import Policy, run
 
 SMALL_S = (10, 30, 60, 120, 300, 1800)
 LARGE_S = (300, 1800)
 FINAL_S = (30, 60, 120, 300, 900, 1800)
+STRESS_S = (120, 300, 1800)  # times allowed at which the final rules are also replayed stressed
 PREREG_FILE = "research/PREREG_STRATEGY_2026-12-14.md"
+LAST_USED_DAY = "20261211"  # the last session any study has read: fresh data starts after it
 # (size in USD 1,000 of DV01, fill world) of the registered read; the first cell is the primary one
 PREREG_CELLS = (
     (50.0, "RK"),
@@ -328,12 +364,89 @@ def policies(root: str, world: str, family: str, size_k: float = 0.0) -> list[Po
                             reload_ms=ms,
                             cross_stages=tl3,
                         )
-    elif family == "final":  # the complete rule against the desk's rule and B1, by time allowed
+    elif family == "final":  # the complete rule and the cautious mode, by time allowed
         lots = lots_for(root, size_k)
+        clipped = lots > B2_WHOLE * b2_clip(root)
+        capped = lots > B2_WHOLE * lots_for(root, B0C_CLIP_K)
         for d in FINAL_S:
             add(b0, "B0", d)
             add(b1, "B1", d)
             add(b2(root, lots, d, base_world), "B2", d, **kw)
+            if capped:
+                add(b0c(root, lots, d, base_world), "B0C", d, **kw)
+            if d not in STRESS_S or root in PRORATA:
+                continue
+            if clipped and d > 45:  # the variant that waits 5 ms before it decides the next clip
+                wait = {"reload_ms": B2_RELOAD_MS}
+                add(b2(root, lots, d, base_world), "B2w", d, **wait, **kw)
+                add(b2(root, lots, d, base_world), "B2wv", d, conserve=2, **wait, **kw)
+            for tag, mode in (("l", 1), ("v", 2)):  # traded volume conserved: lag, hold
+                if clipped:
+                    add(b2(root, lots, d, base_world), "B2" + tag, d, conserve=mode, **kw)
+                if capped:
+                    add(b0c(root, lots, d, base_world), "B0C" + tag, d, conserve=mode, **kw)
+    elif family in ("cons", "consl"):  # traded volume conserved: displaced lots stay in the book
+        caps = {"C5": lots_for(root, 5), "C10": lots_for(root, 10), "C20": lots_for(root, 20)}
+        c5, c10 = caps["C5"], caps["C10"]
+        if family == "consl":  # the main rules only, for the other sizes and fill worlds
+            del caps["C20"]
+        for d in LARGE_S:
+            add(b0, "B0", d)
+            add(b1, "B1", d)
+            add(b0, "B0v", d, conserve=2)
+            add(b1, "B1v", d, conserve=2)
+            for name, lots in caps.items():
+                add(b1, name, d, slice_lots=lots)
+                add(b1, name + "l", d, slice_lots=lots, conserve=1)
+                add(b1, name + "v", d, slice_lots=lots, conserve=2)
+            add(b0, "B0C10", d, slice_lots=c10)
+            add(b0, "B0C10l", d, slice_lots=c10, conserve=1)
+            add(b0, "B0C10v", d, slice_lots=c10, conserve=2)
+            add(b1, "C5R5", d, slice_lots=c5, reload_ms=5.0)
+            add(b1, "C5R5l", d, slice_lots=c5, reload_ms=5.0, conserve=1)
+            add(b1, "C5R5v", d, slice_lots=c5, reload_ms=5.0, conserve=2)
+            if family == "consl":
+                continue
+            for half in (10, 60):  # the owners of the displaced lots cancel with this half-life
+                add(b1, f"C5v{half}", d, slice_lots=c5, conserve=2, conserve_half_s=float(half))
+                add(b1, f"C10v{half}", d, slice_lots=c10, conserve=2, conserve_half_s=float(half))
+            # a child that would arrive as a taker gets nothing
+            add(b1, "C5x", d, slice_lots=c5, no_take_join=True)
+            add(b1, "C5R5x", d, slice_lots=c5, reload_ms=5.0, no_take_join=True)
+            add(b1, "C5vx", d, slice_lots=c5, conserve=2, no_take_join=True)
+            add(b1, "C5R5vx", d, slice_lots=c5, reload_ms=5.0, conserve=2, no_take_join=True)
+        if family == "cons":
+            add(b1, "C2", 1800, slice_lots=lots_for(root, 2.5))
+            add(b1, "C2v", 1800, slice_lots=lots_for(root, 2.5), conserve=2)
+    elif family == "check":  # is the benchmark handicapped, is liquidity used twice?
+        c5, c10 = lots_for(root, 5), lots_for(root, 10)
+        for d in LARGE_S:
+            add(b0, "B0", d)
+            add(b1, "B1", d)
+            add(b1, "C5", d, slice_lots=c5)
+            add(b0, "B0C10", d, slice_lots=c10)
+            add(b0, "B0x", d, include_own=False)  # the imbalance without our own size
+            add(b0, "B0C10x", d, slice_lots=c10, include_own=False)
+            # an order left alone at a price better than its side follows the market after 200 ms
+            add(b0, "B0f", d, follow_ms=200.0, follow_alone=True)
+            add(b1, "B1f", d, follow_ms=200.0, follow_alone=True)
+            add(b0, "B0L", d, limit_far=True, fast_rejoin=True)  # limit cross, re-join at once
+            add(b0, "B0d", d, debit_adds=True)
+            add(b1, "B1d", d, debit_adds=True)
+            add(b1, "C5d", d, slice_lots=c5, debit_adds=True)
+            add(b0, "B0C10d", d, slice_lots=c10, debit_adds=True)
+    elif family == "checkv":  # the follow step, as replayed and with traded volume conserved
+        c5 = lots_for(root, 5)
+        add(b0, "B0", 1800)
+        add(b1, "B1", 1800)
+        add(b1, "C5", 1800, slice_lots=c5)
+        add(b1, "C5v", 1800, slice_lots=c5, conserve=2)
+        for base, name in ((b0, "B0f"), (b1, "B1f")):
+            add(base, name, 1800, follow_ms=200.0, follow_alone=True)
+            add(base, name + "v", 1800, follow_ms=200.0, follow_alone=True, conserve=2)
+            add(base, name + "l", 1800, follow_ms=200.0, follow_alone=True, conserve=1)
+        add(b1, "C5f", 1800, slice_lots=c5, follow_ms=200.0, follow_alone=True)
+        add(b1, "C5fv", 1800, slice_lots=c5, follow_ms=200.0, follow_alone=True, conserve=2)
     elif family == "stress":  # the main large-order rules when the fill model is made harsher
         c5, c10 = lots_for(root, 5), lots_for(root, 10)
         base: list[tuple[Policy, str, dict[str, object]]] = [
@@ -361,15 +474,15 @@ def policies(root: str, world: str, family: str, size_k: float = 0.0) -> list[Po
     else:
         raise ValueError(
             "family must be small, tiny, mid, large, large2, large3, reload, urgent, share, pace, "
-            f"final, stress or lite, not {family}"
+            f"cons, consl, check, checkv, final, stress or lite, not {family}"
         )
     return out
 
 
 def one(job: Job) -> pd.DataFrame:
     day, root, size_k, world, family, every, lat_us, registered = job
-    if day not in dev_days() and not registered:
-        raise ValueError("development days only")
+    if day not in dev_days() and not (registered and day > LAST_USED_DAY):
+        raise ValueError("development days, or registered fresh sessions, only")
     recs = load_day(day, f"{root}.v.0").recs
     orders = run(
         recs,
@@ -393,8 +506,12 @@ def one(job: Job) -> pd.DataFrame:
             "t_arr": o.t_arr,
             "is_buy": o.is_buy,
             "rule": o.policy.name,
-            "cost_ticks": (1.0 if o.is_buy else -1.0) * (o.cash / o.total - o.micro0),
-            "dur_s": (o.t_done - o.t_arr) / 1e9,
+            # an order that did not finish (the book died first) has no cost: it stays in the
+            # file, and ``wide`` counts it before it drops the pair for every rule
+            "cost_ticks": (1.0 if o.is_buy else -1.0) * (o.cash / o.total - o.micro0)
+            if o.started and o.rem <= 0
+            else float("nan"),
+            "dur_s": (o.t_done - o.t_arr) / 1e9 if o.started and o.rem <= 0 else float("nan"),
             "stopped": o.stopped,
             "timed_out": o.timed_out,
             "n_join": o.n_join,
@@ -404,9 +521,10 @@ def one(job: Job) -> pd.DataFrame:
             "lots": o.total,
             "ahead0": o.ahead0,
             "level0": o.level0,
+            # lots traded a second time with a real order whose debit a modify had released
+            "lots_reuse": o.reuse,
         }
         for o in orders
-        if o.started and o.rem <= 0
     ]
     return pd.DataFrame(rows)
 
@@ -442,17 +560,23 @@ def replay(
 
 def prereg(folder: Path, which: str) -> None:
     """The final family in the registered cells: on the development days (``dev``, as often as
-    wanted) or on the test days (``test``: once, after the registration file exists)."""
+    wanted) or on fresh sessions (``fresh``: once, after the registration file exists). The 13
+    test days of 2026-11-23 to 2026-12-11 are closed: they have been read four times."""
     if which == "dev":
         days = dev_days()
-    elif which == "test":
+    elif which == "fresh":
         if not (REPO / PREREG_FILE).is_file():
             raise SystemExit(f"{PREREG_FILE} is missing: register before the read")
         if any(folder.glob("*.parquet")):
-            raise SystemExit(f"{folder} already holds a read of the test days: one read only")
-        days = (REPO / "runs" / "test_days.txt").read_text().split()
+            raise SystemExit(f"{folder} already holds a read: one read only")
+        listed = REPO / "runs" / "fresh_days.txt"
+        if not listed.is_file():
+            raise SystemExit("runs/fresh_days.txt is missing: it lists the sessions of the read")
+        days = listed.read_text().split()
+        if not days or min(days) <= LAST_USED_DAY:
+            raise SystemExit(f"fresh sessions only: every day must be after {LAST_USED_DAY}")
     else:
-        raise SystemExit("prereg <folder> dev|test")
+        raise SystemExit("prereg <folder> dev|fresh")
     for size_k, world in PREREG_CELLS:
         replay(folder, size_k, world, "final", 2, list(ROOTS), 1000, days)
 
@@ -469,57 +593,127 @@ def sign_p(d: pd.Series) -> float:
     return float(((signs * by).mean(axis=1) <= by.mean() + 1e-15).mean())
 
 
+# The registered hypotheses of research/PREREG_STRATEGY_2026-12-14.md: (name, cell, rule, base,
+# seconds allowed, minimum meaningful effect in ticks a lot). Each says "rule costs less than base
+# on the same orders, with traded volume conserved (level holding), central fill world".
+HYPOTHESES = (
+    ("H1", "final_RK_50k", "B2v", "B0", 1800, -0.015),
+    ("H2", "final_RK_25k", "B2v", "B0", 1800, -0.0075),
+    ("H3", "final_RK_10k", "B2v", "B0", 1800, -0.0025),
+    ("H4", "final_RK_50k", "B0Cv", "B0", 1800, -0.003),
+)
+
+
+def registered(folder: Path) -> None:
+    """The four registered hypotheses with their pass conditions: the 95% day-bootstrap interval
+    of the paired difference below zero, the exact one-sided sign-flip p by day below 0.05 after
+    Holm's adjustment over the four, and the mean below the minimum meaningful effect."""
+    rows = []
+    for name, cell, rule_, base, allowed, mme in HYPOTHESES:
+        path = folder / f"{cell}.parquet"
+        if not path.is_file():
+            rows.append((name, cell, rule_, base, allowed, mme, None))
+            continue
+        w = wide(path)
+        d = w[f"{rule_}@{allowed}"] - w[f"{base}@{allowed}"]
+        lo, hi = boot(d)
+        rows.append((name, cell, rule_, base, allowed, mme, (float(d.mean()), lo, hi, sign_p(d))))
+    ps = sorted((r[6][3], i) for i, r in enumerate(rows) if r[6] is not None)
+    holm: dict[int, float] = {}
+    running = 0.0
+    for k, (pv, i) in enumerate(ps):
+        running = max(running, min(1.0, (len(ps) - k) * pv))
+        holm[i] = running
+    print("registered hypotheses (research/PREREG_STRATEGY_2026-12-14.md)")
+    for i, (name, cell, rule_, base, allowed, mme, res) in enumerate(rows):
+        if res is None:
+            print(f"  {name} {cell}: missing")
+            continue
+        m, lo, hi, pv = res
+        ok = hi < 0 and holm[i] < 0.05 and m < mme
+        print(
+            f"  {name} {cell} {rule_} - {base} at {allowed} s: {m:+.4f} [{lo:+.4f}, {hi:+.4f}], "
+            f"p {pv:.5f}, Holm {holm[i]:.5f}, needs < {mme:+.4f}: {'PASS' if ok else 'FAIL'}"
+        )
+
+
 def verdict(folder: Path) -> None:
     """The statistics named in the registration, for every cell of the final family in
     ``folder``: B2 against B0 and against B1 on the same orders, the half-cost gap
-    G = mean(B2 - B0 / 2), tails and time."""
-    for size_k, world in PREREG_CELLS:
-        path = folder / f"final_{world}_{size_k:g}k.parquet"
-        if not path.is_file():
-            print(f"\n{path.name}: missing")
-            continue
+    G = mean(B2 - B0 / 2) with its own p-value, tails and time; then the cautious mode and the
+    rules with traded volume conserved."""
+    for path in sorted(folder.glob("final_*.parquet")):
         w, dur = wide(path), wide(path, "dur_s")
         days = w.index.get_level_values("day")
-        kind = "development" if set(days) <= set(dev_days()) else "TEST"
-        print(f"\n== {size_k:g}k, {world}: {len(w):,} orders on {days.nunique()} {kind} days")
+        kind = "development" if set(days) <= set(dev_days()) else "FRESH"
+        print(f"\n== {path.stem}: {len(w):,} orders on {days.nunique()} {kind} days")
         print(
             f"{'allowed':>7s} {'B0':>7s} {'B1':>7s} {'B2':>7s} {'B2 - B0 [95% by day]':>28s} "
-            f"{'days':>5s} {'p':>7s} {'cut':>5s} {'G = B2 - B0/2 [95%]':>28s} "
+            f"{'days':>5s} {'p':>7s} {'cut':>5s} {'G = B2 - B0/2 [95%]':>28s} {'p(G)':>7s} "
             f"{'B2 - B1 [95% by day]':>28s} | {'>=2t B0':>7s} {'B2':>6s} {'w5% B0':>6s} {'B2':>5s} "
             f"{'mean s B0':>9s} {'B2':>6s} {'P90 B2':>6s}"
         )
-        for d in FINAL_S:
+        allowed = sorted({int(c.split("@")[1]) for c in w.columns})
+        for d in allowed:
             b0, b1, c = w[f"B0@{d}"], w[f"B1@{d}"], w[f"B2@{d}"]
             x, g, y = c - b0, c - 0.5 * b0, c - b1
             (xl, xh), (gl, gh), (yl, yh) = boot(x), boot(g), boot(y)
             by = x.groupby(level="day").mean()
-            w5 = [float(v[v >= v.quantile(0.95)].mean()) for v in (b0, c)]
+            w5 = [worst5(v) for v in (b0, c)]
             print(
                 f"{d:6d}s {b0.mean():7.4f} {b1.mean():7.4f} {c.mean():7.4f} "
                 f"{x.mean():+8.4f} [{xl:+.4f}, {xh:+.4f}] {int((by < 0).sum()):2d}/{len(by):2d} "
                 f"{sign_p(x):7.5f} {100 * (1 - c.mean() / b0.mean()):4.0f}% "
-                f"{g.mean():+8.4f} [{gl:+.4f}, {gh:+.4f}] {y.mean():+8.4f} [{yl:+.4f}, {yh:+.4f}] | "
+                f"{g.mean():+8.4f} [{gl:+.4f}, {gh:+.4f}] {sign_p(g):7.5f} "
+                f"{y.mean():+8.4f} [{yl:+.4f}, {yh:+.4f}] | "
                 f"{100 * (b0 >= 2).mean():6.2f}% {100 * (c >= 2).mean():5.2f}% {w5[0]:6.2f} "
                 f"{w5[1]:5.2f} {dur[f'B0@{d}'].mean():9.1f} {dur[f'B2@{d}'].mean():6.1f} "
                 f"{dur[f'B2@{d}'].quantile(0.9):6.1f}"
             )
+        extra = [
+            n
+            for n in ("B0C", "B2l", "B2v", "B2w", "B2wv", "B0Cl", "B0Cv")
+            if any(f"{n}@{d}" in w for d in allowed)
+        ]
+        if extra:
+            print("  cost, and minus B0 on the same orders [95% by day]:")
+        for d in allowed:
+            line = f"{d:6d}s"
+            for n in extra:
+                if f"{n}@{d}" not in w:
+                    continue
+                x = w[f"{n}@{d}"] - w[f"B0@{d}"]
+                lo, hi = boot(x)
+                line += f"  {n} {w[f'{n}@{d}'].mean():.4f} ({x.mean():+.4f} [{lo:+.4f}, {hi:+.4f}])"
+            if line.strip() != f"{d}s":
+                print(line)
         root = w.index.get_level_values("root")
-        line = "  B2 - B0 at 30 min by contract:"
-        for r in ROOTS:
-            x = (w["B2@1800"] - w["B0@1800"])[root == r]
-            if len(x):
+        last = allowed[-1]
+        for n in ("B2", "B2v", "B2w", "B2wv", "B0C", "B0Cv"):
+            if f"{n}@{last}" not in w:
+                continue
+            line = f"  {n} - B0 at {last} s by contract:"
+            for r in sorted(set(root)):
+                x = (w[f"{n}@{last}"] - w[f"B0@{last}"])[root == r]
                 lo, hi = boot(x)
                 line += f"  {r} {x.mean():+.4f} [{lo:+.4f}, {hi:+.4f}]"
-        print(line)
+            print(line)
 
 
 def boot(d: pd.Series) -> tuple[float, float]:
-    """95% interval of the mean of a per-order series that carries ``day`` in its index."""
-    by = d.groupby(level="day").mean().to_numpy()
-    idx = np.random.default_rng(0).integers(len(by), size=(4000, len(by)))
-    # days carry the same number of orders, so the mean of day means is the mean over orders
-    lo, hi = np.quantile(by[idx].mean(axis=1), [0.025, 0.975])
+    """95% interval of the mean of a per-order series that carries ``day`` in its index: whole
+    days are resampled, and each draw is the mean over the orders of the days drawn (so a subset
+    with unequal numbers of orders per day is centred on its own mean)."""
+    g = d.groupby(level="day")
+    tot, cnt = g.sum().to_numpy(), g.count().to_numpy()
+    idx = np.random.default_rng(0).integers(len(tot), size=(4000, len(tot)))
+    lo, hi = np.quantile(tot[idx].sum(axis=1) / cnt[idx].sum(axis=1), [0.025, 0.975])
     return float(lo), float(hi)
+
+
+def worst5(v: pd.Series) -> float:
+    """Mean of the worst 5% of orders (exactly that many: ties at the cut are not all taken)."""
+    return float(v.nlargest(max(1, round(0.05 * len(v)))).mean())
 
 
 def wide(path: Path, col: str = "cost_ticks") -> pd.DataFrame:
@@ -530,6 +724,12 @@ def wide(path: Path, col: str = "cost_ticks") -> pd.DataFrame:
     w = w.dropna()
     if len(w) < 0.999 * n:
         raise ValueError(f"{path.name}: {n - len(w)} of {n} orders are not complete in every rule")
+    if len(w) < n and col == "cost_ticks":
+        print(
+            f"({path.name}: {n - len(w)} of {n} orders did not finish under some rule and are "
+            "left out for every rule)",
+            file=sys.stderr,
+        )
     return w
 
 
@@ -544,7 +744,8 @@ def merged(paths: list[Path], col: str = "cost_ticks") -> list[pd.DataFrame]:
     orders in ten thousand: the engine lets every order of a run decide again whenever an action
     of any order reaches the book, so between two changes of the top of the book a crossing order
     can act a moment earlier in one family than in another (seen: 1 to 3 of 28,288 orders, mean
-    difference 0.000001 tick). More than that is an error."""
+    difference 0.000001 tick). More than one order in a thousand, or a mean difference above
+    0.0001 tick, is an error."""
     groups: list[pd.DataFrame] = []
     for path in paths:
         w = wide(path, col)
@@ -552,8 +753,12 @@ def merged(paths: list[Path], col: str = "cost_ticks") -> list[pd.DataFrame]:
             if len(g) == len(w) and g.index.equals(w.index):
                 both = [c for c in w.columns if c in g.columns]
                 for c in both:
-                    if ((g[c] - w[c]) != 0).mean() > 0.001:
-                        raise ValueError(f"{path.name}: {c} differs from an earlier replay")
+                    gap = g[c] - w[c]
+                    if (gap != 0).mean() > 0.001 or abs(float(gap.mean())) > 1e-4:
+                        raise ValueError(
+                            f"{path.name}: {c} differs from an earlier replay on "
+                            f"{int((gap != 0).sum())} orders, mean {gap.mean():+.6f}"
+                        )
                 groups[i] = g.join(w.drop(columns=both))
                 break
         else:
@@ -588,8 +793,40 @@ def ladder(folder: Path, world: str, allowed_s: int, rules: list[str]) -> None:
             print(
                 f"{size:4g}k {r:8s} {len(w):7,d} {w[c].mean():7.4f} {d.mean():+8.4f} "
                 f"[{lo:+.4f}, {hi:+.4f}] {100 * (1 - w[c].mean() / w[b0].mean()):4.0f}% "
-                f"{100 * (w[c] >= 2).mean():5.2f}% {w[c][w[c] >= w[c].quantile(0.95)].mean():5.2f} "
+                f"{100 * (w[c] >= 2).mean():5.2f}% {worst5(w[c]):5.2f} "
                 f"{t[c].mean():6.1f} {t[c].quantile(0.9):6.1f}"
+            )
+
+
+def matrix(folder: Path, prefix: str, size_k: float, allowed_s: int, rules: list[str]) -> None:
+    """One block per fill world for the cells ``<prefix>*_<world>_<size>k``: the cost of each rule
+    at one time allowed, its cut against B0 in that world and the difference with its interval,
+    share of orders 2 ticks or worse and mean seconds. Stop variants are refused."""
+    if any(_is_stop(r) for r in rules):
+        raise ValueError("stop variants are shown against the same rule with no stop only")
+    print(f"{size_k:g}k, {allowed_s} s allowed, ticks per lot; cut and difference are against B0")
+    for world in ("full", "RK", "R0", "PR"):
+        paths = sorted(folder.glob(f"{prefix}*_{world}_{size_k:g}k.parquet"))
+        if not paths:
+            continue
+        w, t = wide(paths[0]), wide(paths[0], "dur_s")
+        b0 = w[f"B0@{allowed_s}"]
+        print(f"\n{world} ({paths[0].name}, {len(w):,} orders)")
+        print(
+            f"  {'rule':8s} {'cost':>7s} {'cut':>5s} {'minus B0 [95% by day]':>29s} {'days':>5s} "
+            f"{'>=2t':>6s} {'w5%':>5s} {'mean s':>6s}"
+        )
+        for r in ["B0", *rules]:
+            c = f"{r}@{allowed_s}"
+            if c not in w:
+                continue
+            d = w[c] - b0
+            lo, hi = boot(d)
+            by = d.groupby(level="day").mean()
+            print(
+                f"  {r:8s} {w[c].mean():7.4f} {100 * (1 - w[c].mean() / b0.mean()):4.0f}% "
+                f"{d.mean():+8.4f} [{lo:+.4f}, {hi:+.4f}] {int((by < 0).sum()):2d}/{len(by):2d} "
+                f"{100 * (w[c] >= 2).mean():5.2f}% {worst5(w[c]):5.2f} {t[c].mean():6.1f}"
             )
 
 
@@ -631,7 +868,7 @@ def table(path: Path, root: str = "") -> None:
                 f"{int((by < 0).sum()):2d}/{len(by):2d} {d0.mean():+8.4f} [{l0:+.4f}, {h0:+.4f}] "
                 f"{100 * (1 - w[c].mean() / w[b0].mean()):4.0f}% "
                 f"{100 * (w[c] >= 2).mean():5.2f}% {w[c].quantile(0.99):5.2f} "
-                f"{w[c][w[c] >= w[c].quantile(0.95)].mean():5.2f} {w[c].std():5.2f} "
+                f"{worst5(w[c]):5.2f} {w[c].std():5.2f} "
                 f"{dur[c].median():6.1f} {dur[c].mean():6.1f} {dur[c].quantile(0.9):6.1f} "
                 f"{100 * out_t[c].mean():5.2f}% "
                 f"{100 * aggr[c].sum() / lots[c].sum():5.1f}%"
@@ -677,6 +914,8 @@ def sources(path: Path) -> None:
     g = df.groupby("rule", observed=True)[[*cols, "lots"]].sum()
     share = 100 * g[cols].div(g["lots"], axis=0)
     share.columns = [c.removeprefix("lots_") for c in cols]
+    if "lots_reuse" in df:  # traded again with a real order after a modify released its debit
+        share["reuse"] = 100 * df.groupby("rule", observed=True)["lots_reuse"].sum() / g["lots"]
     share["joins"] = df.groupby("rule", observed=True)["n_join"].mean()
     share["crosses"] = df.groupby("rule", observed=True)["n_ioc"].mean()
     share["moves"] = df.groupby("rule", observed=True)["n_moves"].mean()
@@ -684,10 +923,67 @@ def sources(path: Path) -> None:
     keep = [c for c in share.index if not _is_stop(c.split("@")[0])]
     order = sorted(keep, key=lambda c: (int(c.split("@")[1]), c))
     print(f"{path.name}: lots by source, % of each rule's lots; joins, crosses, moves per order")
-    print(share.loc[order].round(1).to_string())
+    print(share.loc[order].round(2 if "reuse" in share else 1).to_string())
+
+
+def trials(folders: list[Path], date: str) -> None:
+    """One ledger row (research/trials.csv) per stored cell and rule, failures included, as csv
+    on standard output. A stop variant is logged only as its difference to the same rule with no
+    stop, and the no-stop variant not at all: beside B1 its cost would show where the desk's
+    stop lies."""
+    import csv
+
+    out = csv.writer(sys.stdout, lineterminator="\n")
+    for folder in folders:
+        for path in sorted(folder.glob("*.parquet")):
+            if path.stem.startswith("fill_markout"):
+                continue
+            w, dur = wide(path), wide(path, "dur_s")
+            family, world, rest = path.stem.split("_", 2)
+            roots = "ZT" if rest.endswith("ZT") else "FIFO4"
+            window = f"dev 17d, exchange clock, {'5 ms' if 'lat5000' in rest else '1 ms'}"
+            for c in w.columns:
+                name, allowed = c.split("@")
+                base = f"B0@{allowed}"
+                if _is_stop(name):
+                    m = STOP.match(name)
+                    ref = f"{m['base'] if m else ''}Sinf@{allowed}"
+                    if name.endswith("Sinf") or ref not in w:
+                        continue
+                    d = w[c] - w[ref]
+                    lo, hi = boot(d)
+                    metric = "cost minus the same rule with no stop, ticks [95% by day]"
+                    value = f"{d.mean():+.4f} [{lo:+.4f}, {hi:+.4f}]"
+                else:
+                    d = w[c] - w[base]
+                    lo, hi = boot(d)
+                    metric = "cost ticks / minus B0 [95% by day] / cost >=2 ticks % / mean s"
+                    value = (
+                        f"{w[c].mean():.4f} / {d.mean():+.4f} [{lo:+.4f}, {hi:+.4f}] / "
+                        f"{100 * (w[c] >= 2).mean():.2f} / {dur[c].mean():.1f}"
+                    )
+                out.writerow(
+                    [
+                        date,
+                        f"EXEC-PLAY-{path.stem}-{c}",
+                        roots,
+                        window,
+                        name,
+                        metric,
+                        value,
+                        (
+                            f"{family} family, {world} world, {rest.split('_')[0]}, {allowed} s allowed, "
+                            f"n={len(w)}. Development days, exploratory. scripts/playbook.py "
+                            f"({folder.name}). No test read."
+                        ),
+                    ]
+                )
 
 
 def main(argv: list[str]) -> int:
+    if len(argv) >= 3 and argv[0] == "trials":
+        trials([Path(a) for a in argv[2:]], argv[1])
+        return 0
     if len(argv) >= 4 and argv[0] == "run":
         every = int(argv[5]) if len(argv) > 5 else 1
         roots = argv[6].split(",") if len(argv) > 6 else list(ROOTS)
@@ -703,11 +999,15 @@ def main(argv: list[str]) -> int:
     if len(argv) == 5 and argv[0] == "ladder":
         ladder(Path(argv[1]), argv[2], int(argv[3]), argv[4].split(","))
         return 0
+    if len(argv) == 6 and argv[0] == "matrix":
+        matrix(Path(argv[1]), argv[2], float(argv[3]), int(argv[4]), argv[5].split(","))
+        return 0
     if len(argv) == 3 and argv[0] == "prereg":
         prereg(Path(argv[1]), argv[2])
         return 0
     if len(argv) == 2 and argv[0] == "verdict":
         verdict(Path(argv[1]))
+        registered(Path(argv[1]))
         return 0
     print(__doc__)
     return 1

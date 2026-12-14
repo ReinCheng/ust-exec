@@ -64,6 +64,7 @@ RULES = {
     "B0+follow": "B0, and re-join the touch after 200 ms alone at a price better than its side",
     "B1+follow": "B1, and re-join the touch after 200 ms alone at a price better than its side",
     "B2": "B1 in clips, paced to the time allowed, crossing only near the deadline (see b2)",
+    "B0C": "B0 showing at most 10k of DV01 at a time (see b0c): the cautious large-order mode",
 }
 
 # Fill-rule worlds: how a resting order that is alone at its price gets filled (scripts/replay_b0.py).
@@ -110,14 +111,20 @@ def rule(name: str, root: str, world: str = "RK") -> Policy:
     return Policy(name, stop_ticks=stop, **kw, **world_kw(world, root))
 
 
-# B2: one rule for every order size and every time allowed. PROVISIONAL (2026-12-14): the
-# constants are development-day choices and are not frozen; three reviews found that the gain of
-# the clips rests on a replay that does not conserve traded volume, to be stress-tested first.
+# B2: one rule for every order size and every time allowed (research/STRATEGY_2026-12-14.md).
+# The constants are development-day choices. The gain of the clips depends on how the replay
+# treats the real orders that our own fills displaced (three reviews, 2026-12-14): see the note.
 B2_CLIP_K = 5.0  # shown at one time: at most this much DV01, in USD 1,000
 B2_WHOLE = 1.5  # an order of at most this many clips is shown whole
+B2_CLIP_MIN_S = 45.0  # ... and so is any order with this much time or less (it may cross at once)
 B2_PACE = 0.8  # a clipped order aims to be done after this share of the time allowed
 B2_TURN_S = 20.0  # one turn of the pace: about the time one clip takes
+# A variant, not part of B2 (B2w in scripts/playbook.py): decide the next clip this long after the
+# last one filled. Cheaper with 15 minutes or more in the kind and central fill worlds, dearer
+# with 5 minutes and in the harsh world (research/STRATEGY_2026-12-14.md, section 5.4).
+B2_RELOAD_MS = 5.0
 B2_STAGES = ((45.0, 0.0), (20.0, -0.1), (5.0, -0.2))  # seconds left: B0's threshold plus this
+B0C_CLIP_K = 10.0  # the cautious mode: B0 showing at most this much DV01 at a time
 
 
 def b2_clip(root: str) -> int:
@@ -129,13 +136,14 @@ def b2(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
     """B2 for an order of ``lots`` contracts that may take ``allowed_s`` seconds.
 
     B1 (rest at the touch, one tick inside a spread of two ticks or more, follow the touch at
-    once, never cross on imbalance, the desk's stop) with three additions:
-    - clips: an order larger than B2_WHOLE clips shows one clip at a time; when a clip has filled
-      the next one joins the touch as a new order;
-    - pace: the clip grows to the remainder divided by the turns left when the order falls behind
-      an even pace that ends at B2_PACE of the time allowed, and from then on everything is shown;
+    once, never cross on imbalance, the desk's stop) with these additions:
     - crossing by time left: B0's imbalance cross is switched on for the last 45 s only, with a
-      lower threshold in the last 20 s and the last 5 s; what is left at the deadline is swept.
+      lower threshold in the last 20 s and the last 5 s; what is left at the deadline is swept;
+    - clips: an order larger than B2_WHOLE clips that has more than B2_CLIP_MIN_S seconds shows
+      one clip at a time; when a clip has filled, the next one joins the touch as a new order;
+    - pace: the clip grows to the remainder divided by the turns left when the order falls behind
+      an even pace that ends at B2_PACE of the time allowed; a child placed after that time shows
+      everything.
     """
     theta, _ = desk_b0()
     changes: dict[str, Any] = {
@@ -145,10 +153,22 @@ def b2(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
         "cross_stages": tuple((left, 0.0, theta + add) for left, add in B2_STAGES),
     }
     clip = b2_clip(root)
-    if lots > B2_WHOLE * clip:
+    if lots > B2_WHOLE * clip and allowed_s > B2_CLIP_MIN_S:
         changes |= {
             "slice_lots": clip,
             "pace_s": B2_PACE * float(allowed_s),
             "pace_turn_s": B2_TURN_S,
         }
     return dataclasses.replace(rule("B1", root, world), **changes)
+
+
+def b0c(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
+    """B0C, the cautious mode for a large order: the desk's own rule (B0, with its imbalance cross
+    and its stop), showing at most B0C_CLIP_K of DV01 at a time. An order of at most B2_WHOLE such
+    clips, or with B2_CLIP_MIN_S seconds or less, is plain B0. The cross takes everything that is
+    left, shown or not."""
+    changes: dict[str, Any] = {"name": "B0C", "timer": True, "horizon_s": float(allowed_s)}
+    clip = max(1, round(B0C_CLIP_K * 1000 / DV01_USD[root]))
+    if lots > B2_WHOLE * clip and allowed_s > B2_CLIP_MIN_S:
+        changes["slice_lots"] = clip
+    return dataclasses.replace(rule("B0", root, world), **changes)
