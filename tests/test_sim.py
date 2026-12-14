@@ -1089,3 +1089,34 @@ def test_fill_record_of_the_aggressor_is_not_a_passive_fill() -> None:
     tight = run(out, T, arr, [pol], latency_ns=500_000, skip_aggr_fills=True)[0]
     assert loose.rem == 0 and loose.src == {"same": 3}  # the false credit
     assert tight.rem == 3 and tight.src == {}
+
+
+def _marketable_join(buy: bool, parent: int, available: int, slice_lots: int):  # type: ignore[no-untyped-def]
+    from ustexec.sim import Sim, VOrder
+
+    sim = Sim(tick=T, latency_ns=1_000_000)
+    sim.book.add(1, buy, 900 if buy else 1100, 30)
+    sim.book.add(2, not buy, 1000, available)
+    pol = Policy("child", theta=1.01, stop_ticks=1e9, slice_lots=slice_lots)
+    o = VOrder(pol, buy, parent, 0, rem=parent, pend_px=1000, pend_t=123)
+    sim._join(o)
+    return o
+
+
+def test_marketable_slice_is_one_child_order() -> None:
+    # The limit of a 10-lot child is marketable when it lands (the other side now quotes 1000).
+    for buy in (True, False):
+        # the child fills whole: nothing rests, the next child is decided afresh (it must not sit
+        # at 1000 at once, where it would still cross)
+        for parent, available in ((20, 50), (30, 50), (10_000, 10)):
+            o = _marketable_join(buy, parent, available, 10)
+            assert (o.rem, o.rest_px, o.disp, o.pend_kind) == (parent - 10, 0, 0, "")
+        # the child fills in part: what is left of THIS child rests at its limit, first in line
+        o = _marketable_join(buy, 30, 4, 10)
+        assert (o.rem, o.rest_px, o.disp, o.ahead_qty) == (26, 1000, 6, 0)
+        # ... also when the parent has less left than a full child
+        o = _marketable_join(buy, 6, 3, 10)
+        assert (o.rem, o.rest_px, o.disp) == (3, 1000, 3)
+        # an order that shows everything is unchanged: the remainder rests at the limit
+        o = _marketable_join(buy, 30, 4, 0)
+        assert (o.rem, o.rest_px, o.disp) == (26, 1000, 0)

@@ -716,12 +716,26 @@ class Sim:
             (px >= far) if o.is_buy else (px <= far)
         ):  # the book moved: limit is marketable
             self._cancel_rest(o)
-            child = self._display(o, o.pend_q) or o.rem  # take at most the child we planned to show
-            self._sweep(o, px, child)
+            shown = self._display(o, o.pend_q)  # 0 = the whole remainder is one child
+            child = shown or o.rem  # take at most the child we planned to show
+            got = self._sweep(o, px, child)
             if o.rem <= 0:
                 return
-            if child < o.rem:  # a slice: the rest goes on with a fresh decision
-                self._schedule_join(o, o.pend_t, self._lat(o.pend_t))
+            if shown:
+                # A displayed slice is one child order. (Until 2026-12-14 the test here compared
+                # the child with what was left of the PARENT after the sweep: a child that filled
+                # whole could leave the next child resting at once at a price that still crossed,
+                # and a child that filled in part could lose its place at its limit. Found by
+                # GPT-6.3 Astra's audit, scripts/large_cap_dev.py.)
+                if got >= child:
+                    # The child is done: nothing rests; the next child is a new order, decided
+                    # afresh after this event like a slice that filled passively.
+                    o.disp = 0
+                    return
+                # Part of the child traded: only what is left of this child rests at its limit.
+                o.behind_ref = o.pend_ref
+                self._rest_at(o, px, o.pend_q)
+                o.disp = child - got
                 return
         o.behind_ref = o.pend_ref
         self._rest_at(o, px, o.pend_q)
