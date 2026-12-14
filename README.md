@@ -12,7 +12,9 @@ desk's own execution already beats every replayed policy.
   assumptions) and [`research/VERIFY_CODEX_2026-12-13.md`](research/VERIFY_CODEX_2026-12-13.md) (three
   independent reviews of them)
 - Latest study: [`research/TIME_LEFT_2026-12-13.md`](research/TIME_LEFT_2026-12-13.md) (a rule that
-  crosses by the time left to the deadline; development days, exploratory)
+  crosses by the time left to the deadline, and where a patient order's cost comes from;
+  development days, exploratory; its read on new data is pre-registered in
+  [`research/PREREG_TIME_LEFT_2026-12-13.md`](research/PREREG_TIME_LEFT_2026-12-13.md))
 - Rules for every agent: [`AGENTS.md`](AGENTS.md)
 - Data (read-only, not in this repo): [`configs/data.toml`](configs/data.toml)
 

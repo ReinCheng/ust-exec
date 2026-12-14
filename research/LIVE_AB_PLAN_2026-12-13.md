@@ -13,6 +13,11 @@ on its own records.
 > - The expected saving is about 0.01 tick an order and comes from about one order in a hundred,
 >   so the pair counts in section 4 are a minimum, not a comfortable number.
 > - The follow step is not part of this plan.
+> - Added later on 2026-12-13: the owner's working figure for a small order is several minutes or
+>   more, so ordinary parents meet the two-minute condition. With that much time the staged rule
+>   of `TIME_LEFT_2026-12-13.md` gives B1's result to 0.0001 tick, so rule 6 (the timeout) can
+>   stay as written. The same note shows what to record: B1's cost sits in about 3% of orders
+>   that end a tick or more worse, so keep the per-order cost, not only the mean.
 
 ## 1. Why a live test, and what it decides
 

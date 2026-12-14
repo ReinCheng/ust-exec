@@ -1,0 +1,86 @@
+# Pre-registration: crossing by time left, on sessions after 2026-12-11
+
+Written 2026-12-13, before any session after 2026-12-11 exists in the data folder (the newest
+order-book file there is 2026-12-11). One read, one rule, nothing tuned afterwards. The rule and
+how it was chosen: `research/TIME_LEFT_2026-12-13.md`.
+
+## Rules (code at the commit of this file)
+
+- **Candidate** (`c20_45`): B1, and the order crosses when the own-side share reaches B0's
+  threshold once 45 s or less are left to its deadline, and B0's threshold minus 0.1 once 20 s or
+  less are left. `Policy.cross_stages`, `timer=True`.
+- **Variant** (`c20_45_5`): the candidate plus B0's threshold minus 0.2 in the last 5 s.
+  Reported, no verdict.
+- **References**: B0 and B1 (`wide_never`) with `timer=True`, under the same deadlines.
+
+All four come from `policies5` in `scripts/time_left.py`. Every rule sweeps what is left at its
+deadline.
+
+## Sample
+
+Every full session from 2026-12-14 to 2027-01-15, without 2026-12-24 to 2027-01-01 (holiday
+trading and an early close; if those days are pulled they are reported apart): 18 sessions.
+
+- The 13 test days (2026-11-23 to 12-11) are not used; `prereg-run` refuses them.
+- The data is not in the folder. A pull needs the owner's approval after a quote (`AGENTS.md`
+  rule 2); none has been requested.
+- If the owner approves a shorter window, its list of days is written into this file before the
+  first replay and no day is dropped afterwards. With fewer than 10 sessions the read is not made.
+
+## Replay and statistic
+
+```bash
+uv run --locked python scripts/time_left.py prereg-run runs/time_left/prereg_new.parquet <days file>
+uv run --locked python scripts/time_left.py prereg-table runs/time_left/prereg_new.parquet
+```
+
+- As on the development days: orders every 5 minutes from 08:00 to 14:56 New York with up to
+  300 s of jitter (seed 2), a buy and a sell, 1k, 2.5k and 5k DV01, 1 ms latency; ZN, ZF, ZB, UB.
+- Time allowed: 30 s, 60 s, 2, 5, 10 and 30 minutes.
+- Fill worlds: central (RK) is the one the verdicts use; lower bound (R0) as stated below.
+- Cost: average fill price against the weighted mid at arrival, in ticks, signed so that
+  positive is worse. Mean by day with equal weight across the four contracts and the three sizes.
+- Interval: 95%, 2,000 draws that resample days, seed 0 (`interval` in the script).
+
+## Hypotheses and pass conditions
+
+Development-day values (17 days) are from the same commands with `dev` as the days file.
+
+- **H1. With two minutes or more, the candidate is cheaper than B0.** Saving against B0, mean of
+  2, 5, 10 and 30 minutes. Pass: interval above zero in the central world, each of the four
+  point estimates above zero there, and the mean above zero in the lower-bound world.
+  Development days: central +0.0096 [+0.0051, +0.0144] (+0.0079, +0.0098, +0.0103, +0.0104);
+  lower bound +0.0071 [+0.0029, +0.0115].
+- **H2. With five minutes or more, the stages cost nothing against B1.** Candidate's cost minus
+  B1's, mean of 5, 10 and 30 minutes. Pass: the upper end of the interval is below +0.0010 tick
+  in both worlds. Development days: -0.0000 [-0.0001, +0.0000] in both.
+- **H3. With a minute or less, the candidate is cheaper than both fixed rules.** Saving, mean of
+  30 s and 60 s, central world. Pass: interval above zero against B0 and against B1, and all four
+  point estimates above zero. Development days: against B0 +0.0056 [+0.0036, +0.0075] (+0.0045,
+  +0.0067); against B1 +0.0113 [+0.0071, +0.0158] (+0.0151, +0.0075).
+
+Reported without a verdict: the variant against the candidate at 30 s and 60 s (development
+days +0.0011 [+0.0005, +0.0018] and +0.0005 [+0.0001, +0.0011]); every cell by size and world;
+time to finish, share swept at the deadline, share that crossed; the order-by-order breakdown
+(`regime`).
+
+## What each outcome means
+
+- **H1 passes:** resting without the imbalance cross is cheaper than B0 for a patient small order
+  on a third sample (development days, the 13 test days, these days). It supports the live test
+  in `research/LIVE_AB_PLAN_2026-12-13.md`; it does not replace it.
+- **H2 passes:** the stages can stand in for a fixed timeout at no measurable cost.
+- **H3 passes:** for an order that does have a deadline of a minute or less, the candidate is the
+  rule to use in place of either fixed rule.
+- A failed hypothesis is reported as failed. The rule is not changed and the days are not read
+  again for this family.
+
+## What weakens the read, stated beforehand
+
+- **H1 repeats a known result.** B1 against B0 with a 30-minute cap was read on the 13 test days
+  (conclusion C2 of `research/CONCLUSIONS_2026-12-13.md`). With several minutes allowed the
+  candidate is B1 to 0.0001 tick, so H1 is a replication, not a first test.
+- **H3's development values are optimistic.** The candidate is the simplest of the cheapest among
+  64 schedules and six neighbours compared on these 17 days.
+- **Same fill model.** A new sample does not test whether a lone resting order is filled as the
+  replay assumes; only the live test does.

@@ -31,6 +31,20 @@ timer on: `urgent` 30 s, `main` 60 s, and a third stage at B0's threshold minus 
   run3   replay it
   table3 cost by world, size and deadline, and each schedule's saving against B0 and B1
 
+Long deadlines (the desk's small orders are usually allowed several minutes or more): B0, B1,
+the candidate and the three-stage variant with 10 and 30 minutes, same worlds and sizes, timer on.
+
+  run4   replay them (read the result with table3)
+
+The pre-registered read (`research/PREREG_TIME_LEFT_2026-12-13.md`): B0, B1, the candidate and the
+three-stage variant with 30 s to 30 minutes, both worlds, three sizes, timer on.
+
+  prereg-run    replay the days listed in a file (one YYYYMMDD a line; `dev` = development days);
+                refuses the test days of `runs/test_days.txt`
+  prereg-table  costs by deadline and the three pre-registered statistics
+  regime        the longest deadline in a result file, order by order: where the cost of B0 and
+                B1 comes from, how long B1 takes, cost by hour of arrival
+
 Usage:
   uv run --locked python scripts/time_left.py run runs/time_left/grid.parquet
   uv run --locked python scripts/time_left.py table runs/time_left/grid.parquet
@@ -38,6 +52,11 @@ Usage:
   uv run --locked python scripts/time_left.py table2 runs/time_left/stages.parquet
   uv run --locked python scripts/time_left.py run3 runs/time_left/fine.parquet
   uv run --locked python scripts/time_left.py table3 runs/time_left/fine.parquet
+  uv run --locked python scripts/time_left.py run4 runs/time_left/long.parquet
+  uv run --locked python scripts/time_left.py table3 runs/time_left/long.parquet
+  uv run --locked python scripts/time_left.py prereg-run runs/time_left/prereg_dev.parquet dev
+  uv run --locked python scripts/time_left.py prereg-table runs/time_left/prereg_dev.parquet
+  uv run --locked python scripts/time_left.py regime runs/time_left/prereg_dev.parquet
 
 Arrivals are those of the stored references (seed 2, 300 s jitter). Cost is against the weighted
 mid at arrival, in ticks an order. Intervals resample days (2,000 draws, one seed), equal weight
@@ -85,6 +104,12 @@ FINE: dict[str, tuple[tuple[float, float, int], ...]] = {
     "c20_45_10": ((45.0, 0.0, 0), (20.0, 0.0, 1), (10.0, 0.0, 2)),
     "c30_60_10": ((60.0, 0.0, 0), (30.0, 0.0, 1), (10.0, 0.0, 2)),
 }
+LONG_S = (600, 1800)
+LONG_RULES = ("c20_45", "c20_45_5")
+PREREG_S = (30, 60, 120, 300, 600, 1800)
+PATIENT_S = (120, 300, 600, 1800)  # H1: the candidate against B0
+LEVEL_S = (300, 600, 1800)  # H2: the candidate against B1
+SHORT_S = (30, 60)  # H3: the candidate against both
 WORLDS2 = ("RK",)
 SIZES2_K = (1, 2.5)
 KEY = ["root", "day", "t_arr", "is_buy", "size"]
@@ -155,14 +180,16 @@ def fine_rules(deadline_s: int) -> dict[str, str]:
     return _shared(FINE, deadline_s)
 
 
-def policies3(root: str) -> list[Policy]:
+def policies3(
+    root: str, deadlines: tuple[int, ...] = DEADLINES_S, only: tuple[str, ...] = tuple(FINE)
+) -> list[Policy]:
     out = []
     for w in WORLDS:
         b0 = dataclasses.replace(rule("B0", root, w), timer=True)
         b1 = dataclasses.replace(rule("B1", root, w), timer=True)
-        for h in DEADLINES_S:
+        for h in deadlines:
             out += [_named(b0, w, "B0", h), _named(b1, w, "B1", h)]
-            for name in sorted(set(fine_rules(h).values())):
+            for name in sorted({fine_rules(h)[n] for n in only}):
                 st = tuple((left, after, b0.theta - 0.1 * k) for left, after, k in FINE[name])
                 out.append(_named(b1, w, name, h, cross_stages=st))
     return out
@@ -182,6 +209,14 @@ def policies2(root: str) -> list[Policy]:
                 st = tuple((left, after, b0.theta - 0.1 * k) for left, after, k in stages(*sch))
                 out.append(_named(b1, w, names[sch], h, cross_stages=st))
     return out
+
+
+def policies4(root: str) -> list[Policy]:
+    return policies3(root, LONG_S, LONG_RULES)
+
+
+def policies5(root: str) -> list[Policy]:
+    return policies3(root, PREREG_S, LONG_RULES)
 
 
 def _rows(day: str, root: str, orders: list[VOrder]) -> list[tuple[object, ...]]:
@@ -212,7 +247,7 @@ def one(job: tuple[str, str, str, int]) -> str:
         recs,
         TICK[root],
         arrivals(day, root, 5, 2, lots, 300.0),
-        {1: policies, 2: policies2, 3: policies3}[grid](root),
+        {1: policies, 2: policies2, 3: policies3, 4: policies4, 5: policies5}[grid](root),
         latency_ns=1_000_000,
     )
     d = pd.DataFrame(_rows(day, root, orders), columns=COLS)
@@ -222,11 +257,11 @@ def one(job: tuple[str, str, str, int]) -> str:
     return part.name
 
 
-def replay(out: Path, grid: int = 1) -> None:
+def replay(out: Path, grid: int = 1, days: list[str] | None = None) -> None:
     """One file per contract-day under ``<out>.parts`` (a stopped run resumes), then one table."""
     parts = out.with_suffix(".parts")
     parts.mkdir(parents=True, exist_ok=True)
-    jobs = [(d, r, str(parts), grid) for d in dev_days() for r in ROOTS]
+    jobs = [(d, r, str(parts), grid) for d in days or dev_days() for r in ROOTS]
     with ProcessPoolExecutor(12) as ex:
         for name in ex.map(one, jobs):
             print(name, flush=True)
@@ -242,6 +277,23 @@ def replay2(out: Path) -> None:
 
 def replay3(out: Path) -> None:
     replay(out, grid=3)
+
+
+def replay4(out: Path) -> None:
+    replay(out, grid=4)
+
+
+def prereg_run(out: Path, days_file: str) -> None:
+    """The pre-registered replay on the days of ``days_file``; never on a test day."""
+    if days_file == "dev":
+        days = list(dev_days())
+    else:
+        days = Path(days_file).read_text().split()
+    test = Path("runs/test_days.txt")
+    used = set(test.read_text().split()) if test.exists() else set()
+    if used & set(days):
+        raise SystemExit(f"test days are not replayed again: {sorted(used & set(days))}")
+    replay(out, grid=5, days=days)
 
 
 def setting_rule(left: int, step: int, deadline_s: int) -> str:
@@ -286,6 +338,10 @@ class Cells:
         by_day = c.groupby(["world", "k", "deadline_s", "rule", "day"], observed=True).mean()
         self.days = sorted(by_day.index.get_level_values("day").unique())
         self.sizes = sorted(float(k) for k in by_day.index.get_level_values("k").unique())
+        self.deadlines = sorted(
+            int(h) for h in by_day.index.get_level_values("deadline_s").unique()
+        )
+        self.rules = set(by_day.index.get_level_values("rule").unique())
         self.cost = by_day["cost"].unstack("day")[self.days]
         self.extra = by_day[["dur", "swept", "crossed"]].groupby(level=[0, 1, 2, 3]).mean()
         self.orders = int(c["n"].groupby(level=["world", "k", "deadline_s", "rule"]).sum().max())
@@ -466,20 +522,22 @@ def candidate(path: Path) -> None:
 
 def tables3(path: Path) -> None:
     c = Cells(path)
-    names = {h: fine_rules(h) for h in DEADLINES_S}
-    head = "".join(f"{h:>8d}s" for h in DEADLINES_S) + "     mean"
+    hs = c.deadlines
+    names = {h: fine_rules(h) for h in hs}
+    shown = [n for n in FINE if all(names[h][n] in c.rules for h in hs)]
+    head = "".join(f"{h:>8d}s" for h in hs) + "     mean"
     print(f"{len(c.days)} days, {c.orders} orders in each cell; cost in ticks an order\n")
 
     def grid(world: str, k: float, name: str) -> np.ndarray:
         """Days x deadlines for one rule (a schedule of FINE, or B0 / B1)."""
-        return np.array([c.v(world, k, h, names[h].get(name, name)) for h in DEADLINES_S]).T
+        return np.array([c.v(world, k, h, names[h].get(name, name)) for h in hs]).T
 
     for w in WORLDS:
         for k in c.sizes:
             b0, b1 = grid(w, k, "B0"), grid(w, k, "B1")
             better = np.where(b0.mean(axis=0) <= b1.mean(axis=0), b0, b1)
             print(f"[{w}] {k:g}k DV01            " + head)
-            for name in ("B0", "B1", *FINE):
+            for name in ("B0", "B1", *shown):
                 row = grid(w, k, name).mean(axis=0)
                 print(
                     f"  {name:>12s}        "
@@ -487,13 +545,109 @@ def tables3(path: Path) -> None:
                     + f"{row.mean():9.4f}"
                 )
             print("  saving against the better of B0 and B1 at each deadline, all deadlines")
-            for name in FINE:
+            for name in shown:
                 print(f"  {name:>12s}  {fmt((better - grid(w, k, name)).mean(axis=1))}")
             m = grid(w, k, "c20_45")
             print("  the candidate by deadline: against B0 | against B1")
-            for j, h in enumerate(DEADLINES_S):
+            for j, h in enumerate(hs):
                 print(f"    {h:>4d} s  {fmt(b0[:, j] - m[:, j])} | {fmt(b1[:, j] - m[:, j])}")
             print()
+
+
+def prereg_table(path: Path) -> None:
+    """Costs by deadline and the statistics of ``research/PREREG_TIME_LEFT_2026-12-13.md``."""
+    c = Cells(path)
+    names = {h: fine_rules(h) for h in PREREG_S}
+    print(f"{len(c.days)} days, {c.orders} orders in each cell; ticks an order, sizes pooled\n")
+
+    def grid(world: str, name: str) -> np.ndarray:
+        return np.array([c.pooled(world, h, names[h].get(name, name)) for h in PREREG_S]).T
+
+    def cols(hs: tuple[int, ...]) -> list[int]:
+        return [PREREG_S.index(h) for h in hs]
+
+    for w in WORLDS:
+        b0, b1, m, v = (grid(w, n) for n in ("B0", "B1", "c20_45", "c20_45_5"))
+        print(f"[{w}]           " + "".join(f"{h:>8d}s" for h in PREREG_S))
+        for name, a in (("B0", b0), ("B1", b1), ("candidate", m), ("variant", v)):
+            print(f"  {name:>10s}  " + "".join(f"{x:9.4f}" for x in a.mean(axis=0)))
+        print(
+            "  candidate against B0 | against B1 | variant against the candidate (positive: cheaper)"
+        )
+        for j, h in enumerate(PREREG_S):
+            print(
+                f"    {h:>4d} s  {fmt(b0[:, j] - m[:, j])} | {fmt(b1[:, j] - m[:, j])} | {fmt(m[:, j] - v[:, j])}"
+            )
+        h1 = (b0 - m)[:, cols(PATIENT_S)]
+        print(f"  H1  saving against B0, mean of {PATIENT_S} s: {fmt(h1.mean(axis=1))}")
+        print("      point estimates: " + " ".join(f"{x:+.4f}" for x in h1.mean(axis=0)))
+        h2 = (m - b1)[:, cols(LEVEL_S)]
+        print(f"  H2  candidate cost minus B1 cost, mean of {LEVEL_S} s: {fmt(h2.mean(axis=1))}")
+        for other, a in (("B0", b0), ("B1", b1)):
+            h3 = (a - m)[:, cols(SHORT_S)]
+            print(
+                f"  H3  saving against {other}, mean of {SHORT_S} s: {fmt(h3.mean(axis=1))}"
+                + "  point estimates: "
+                + " ".join(f"{x:+.4f}" for x in h3.mean(axis=0))
+            )
+        print()
+
+
+def regime(path: Path) -> None:
+    """The longest deadline in the file, order by order (B0 and B1)."""
+    x = pd.read_parquet(path)
+    rank = x.groupby("root", observed=True)["size"].rank(method="dense")
+    x["k"] = rank.map(dict(enumerate(SIZES_K, 1)))
+    h = int(x["deadline_s"].max())
+    x = x[(x["deadline_s"] == h) & x["rule"].isin(["B0", "B1"])]
+    print(f"{h} s allowed, {x['day'].nunique()} days; cost in ticks an order\n")
+    bands = (("better than the arrival price", -np.inf, 0.0), ("0 to 1 tick", 0.0, 1.0))
+    bands += (("1 tick or more", 1.0, np.inf),)
+    for w in WORLDS:
+        for k in sorted(x["k"].unique()):
+            sub = x[(x["world"] == w) & (x["k"] == k)]
+            cost = {r: sub[sub["rule"] == r].set_index(KEY)["cost_ticks"] for r in ("B0", "B1")}
+            j = pd.concat(cost, axis=1)
+            if j.isna().any().any():
+                raise SystemExit("orders do not pair across rules")
+            print(f"[{w}] {k:g}k DV01, {len(j)} orders")
+            for r in ("B0", "B1"):
+                cells = []
+                for label, lo, hi in bands:
+                    inside = (j[r] >= lo) & (j[r] < hi)
+                    cells.append(
+                        f"{label} {100 * inside.mean():.1f}% ({j[r][inside].sum() / len(j):+.4f})"
+                    )
+                print(f"  {r}  mean {j[r].mean():.4f} | " + " | ".join(cells))
+            d = j["B0"] - j["B1"]
+            same, b1c, b0c = d.abs() < 1e-9, d > 1e-9, d < -1e-9
+            print(
+                f"  same cost {100 * same.mean():.1f}% | B1 cheaper {100 * b1c.mean():.1f}% by"
+                f" {d[b1c].mean():.2f} | B0 cheaper {100 * b0c.mean():.1f}% by {-d[b0c].mean():.2f}"
+                f" | the cheaper of the two on every order {np.minimum(j['B0'], j['B1']).mean():.4f}"
+            )
+            dur = sub[sub["rule"] == "B1"]["dur_s"]
+            q = dur.quantile([0.5, 0.9, 0.99, 0.999])
+            over = " ".join(f">{t} s {100 * (dur > t).mean():.2f}%" for t in (60, 120, 300, 600))
+            print(
+                f"  B1 time to finish: median {q[0.5]:.0f} s, 90% {q[0.9]:.0f} s, 99% {q[0.99]:.0f} s, 99.9% {q[0.999]:.0f} s | {over}\n"
+            )
+    one_k = x[(x["world"] == "RK") & (x["k"] == min(x["k"].unique()))].copy()
+    at = pd.to_datetime(one_k["t_arr"], unit="ns", utc=True).dt.tz_convert("America/New_York")
+    one_k["hour"] = at.dt.hour
+    one_k["big"] = one_k["cost_ticks"] >= 1.0
+    by = one_k.groupby(["hour", "rule"], observed=True).agg(
+        cost=("cost_ticks", "mean"), big=("big", "mean")
+    )
+    print(
+        "[RK] smallest size, by hour of arrival (New York): cost B0, B1 | share of B1 orders at 1 tick or more"
+    )
+    for hour in sorted(one_k["hour"].unique()):
+        b0, b1 = by.loc[(hour, "B0")], by.loc[(hour, "B1")]
+        print(f"  {hour:02d}h  {b0['cost']:.4f}  {b1['cost']:.4f} | {100 * b1['big']:.1f}%")
+    by_day = one_k.groupby(["day", "rule"], observed=True)["cost_ticks"].mean().unstack("rule")
+    diff = (by_day["B0"] - by_day["B1"]).dropna()
+    print(f"  days on which B1 is cheaper: {int((diff > 0).sum())} of {len(diff)}")
 
 
 def main(argv: list[str]) -> int:
@@ -504,8 +658,14 @@ def main(argv: list[str]) -> int:
         "table2": tables2,
         "candidate": candidate,
         "run3": replay3,
+        "run4": replay4,
         "table3": tables3,
+        "prereg-table": prereg_table,
+        "regime": regime,
     }
+    if len(argv) == 3 and argv[0] == "prereg-run":
+        prereg_run(Path(argv[1]), argv[2])
+        return 0
     if len(argv) != 2 or argv[0] not in commands:
         print(__doc__)
         return 2

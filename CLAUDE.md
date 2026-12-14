@@ -110,5 +110,17 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   do NOT call it confirmed. NEXT: pre-register candidate + variant under the desk's real deadlines,
   one read on data after 12-11 (a data pull needs the owner's OK); queue position; sizes >= 10k.
   When stopping a replay, kill its worker processes too (a stopped run's workers wrote stale
-  parts); long replays on mains power. Still unanswered by the owner: how long a small order may
-  take.
+  parts); long replays on mains power.
+- 2026-12-13 night: OWNER'S TIME BUDGET = "several minutes or more" for a small order (no exact
+  figure). In that regime (`TIME_LEFT_2026-12-13.md` section 5, `time_left.py prereg-table` and
+  `regime`): 0.4% of B1 orders are open after 5 min, the candidate is B1 to 0.0001 tick, and the
+  live question is B1 against B0 (+0.0096 tick [+0.0051, +0.0144], mean of 2-30 min, 1k-5k, RK;
+  15 of 17 days). Cost breakdown at 30 min, 1k, RK: B1's cost (0.027) sits in the 3.1% of orders
+  that end >= 1 tick worse (+0.047); B0's cross cuts them to 2.1% (worth 0.016) and pays 0.028 on
+  the rest; same cost on 95.4% of orders; the cheaper of the two per order (hindsight) = 0.0103,
+  a CEILING of 0.017 tick for any "cross only when it pays" rule. PRE-REGISTERED, not read:
+  `research/PREREG_TIME_LEFT_2026-12-13.md` (H1 vs B0 at 2-30 min, H2 = B1 at 5-30 min, H3 vs
+  both at 30-60 s; 18 sessions 2026-12-14..2027-01-15 without 12-24..01-01; `prereg-run` refuses
+  test days). No data after 12-11 exists in the folder; a pull needs the owner's OK and a quote.
+  NEXT: the expensive 3% (what separates orders where the cross saves a tick from those where it
+  costs one), development days only; then sizes >= 10k.
