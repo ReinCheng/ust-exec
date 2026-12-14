@@ -250,3 +250,9 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   13 used test days are refused in code. A data pull needs the owner's OK + quote; a live split
   test needs ~3,500 50k parents per arm. Do NOT present the replay's 50-63% as a live expectation;
   do NOT call B2's large-order part confirmed; the fill world decides its size.
+- 2026-12-14 night (owner: "get a quote"): `research/DATA_QUOTE_2026-12-14.md` (script
+  `scripts/quote_fresh_mbo.py`, metadata calls only, nothing downloaded). The 18 registered
+  sessions (MBO, 8 roots front+second) are USD 0 inside the plan's free depth window (33 days back
+  on 12-14); a missed session ~USD 1.68/GB, ~USD 2.3-3.9 each. Plan: pull with ust-alpha's
+  `databento_download.py --wave D` ($0 guard) after 12-23 and on 2027-01-16 (or weekly).
+  AWAITING the owner's approval of the pull; nothing pulled yet.
