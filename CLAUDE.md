@@ -224,3 +224,84 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   H1 -0.0056 / H2 -0.0016 n.s. / H3 +0.0118; 10k H1 rule -0.0060; latency 20 ms H1 rule -0.0054,
   fresh300 +0.0033 n.s.; on the receive clock any wait before the place is checked removes the gain.
   Do NOT pick the variant that would have passed and call it confirmed.
+- 2026-12-14 08:05 CHECKPOINT (work in progress). Owner (12-14): wants ONE COMPLETE, OPTIMIZED
+  STRATEGY, small to large orders, market moving against the order, volatile markets, "every
+  situation", not "small orders rest at B1"; attached GPT-6.3 Astra's handoff
+  (`research/EXECUTION_IMPROVEMENT_2026-12-14.md`). DONE: Astra's work gated and committed
+  (4b5429a: its tables reproduce; its audit found a REAL slice-accounting defect in `Sim._join`,
+  fixed in the engine with a test; unsliced rules unchanged bit for bit; every sliced result
+  before 12-14 is superseded). NEW RUNNER `scripts/playbook.py` (families small, tiny, large,
+  large2, large3, stress, lite; worlds RK, R0, full, PR; frozen config: exchange clock, 1 ms,
+  timer, exact wake-ups, aggressor fills skipped; ZT by K matching; `table`, `sources`) and
+  `scripts/playbook_stats.py` (`states`, `route` walk-forward, `informed`); new engine option
+  `Policy.pace_s` (off by default, tested). Outputs in `runs/playbook/*.parquet`; queues
+  `runs/playbook/chain{A,B2,C,D,E}.sh` with logs beside (A: RK 5k small, RK 50/25/10k large;
+  B2: 50k full and PR lite, 25k/10k full/R0/PR lite; C: large2 RK 50k/25k, ZT small 1k and
+  lite 50k, latency 5 ms lite 50k, tiny; D: stress RK 50k, R0 5k small; E: large3 RK 50k/25k).
+  DEVELOPMENT DAYS ONLY; the 13 test days stay closed. RESULTS SO FAR (17 dev days, ticks per
+  lot against the arrival weighted mid): SMALL 1k RK by time allowed 10/30/60/120/300/1800 s:
+  B0 .302/.176/.107/.066/.048/.046, B1 .321/.186/.108/.060/.039/.036, B1 + time-left cross (TL3)
+  .292/.169/.102/.059/=B1/=B1 (TL3 beats both to 120 s; same in R0 and at 5k); fresh-level entry
+  -0.0047 at 30 min (1k), nothing at 5k; crossing at once 0.50. MARKET AGAINST A SMALL ORDER:
+  85.6% of B1 orders see no move away (cost -0.05), 14.1% one move (+0.53), 0.3% two (+1.6);
+  every response that crosses costs more on average (rescue cross after 1 move +0.08, after 2
+  +0.0014, switch to B0's cross ~0, stops at 1/2/3/5 ticks +0.038/+0.004/+0.0004/+0.0001 against
+  no stop) and none cuts the 2-tick tail; only B0's cross does (0.23% against 0.42%) for +0.010.
+  No market state (pace, trend, share, release window, hour, contract) reverses B1 > B0 at
+  30 min; a rule chosen from the state walk-forward equals the best fixed rule. INFORMED small
+  orders (re-weighted, not causal): patient B1 stays cheapest up to q = 0.7; fresh level only
+  when q < 0.6. LARGE 50k, 30 min, cost B0 / B1 / 10k cap (C10) / 5k cap (C5) / B0 + 10k cap:
+  RK .142/.150/.065/.053/.106; R0 .223/.271/.098/.073/.112; full .105/.092/.052/.045/.100: the
+  cap halves B0's cost in three fill worlds and every market state and contract, but takes 2.5x
+  as long (120 s against 48 s) with 3x as many orders 2+ ticks worse (1.7% against 0.5%), and
+  the absorb stress reverses it (C10 .209 against B0 .142 in RK). A 50k order is 27-93 s of one
+  side's whole traded volume, so every 50k rule trades at 25-60% of the flow: no-impact is the
+  weak point, to be said plainly. Capped orders take 13-22% of their lots by a join that arrives
+  marketable in a level that has just broken. NEXT: read 25k/10k/PR, large2 (clip grid, pace,
+  stops, 15 and 60 min), stress, large3 (adverse moves), ZT, latency; then write
+  `research/STRATEGY_2026-12-14.md` (decision table with evidence grades), Plotly page (private,
+  `runs/`), trial rows `EXEC-PLAY-*`, fleet review in a copy without `private/`, registration
+  for sessions from 2026-12-14 (data pull needs the owner's OK), update memory, commit, push.
+  Never print stop variants beside B1's own numbers (the tables hide them by design).
+- 2026-12-14 09:40 CHECKPOINT (stopped by the usage limit; NOTHING COMMITTED since 4b5429a).
+  Uncommitted: `src/ustexec/sim.py` (`pace_s`, `reload_ms`), `src/ustexec/rules.py` (provisional
+  `b2()`, constants NOT frozen, `reload_ms=5` not yet added), `tests/test_sim.py`,
+  `tests/test_rules.py`, `scripts/{playbook,playbook_stats,real_order_size,fill_markout,
+  touch_liquidity,iceberg_markout}.py`, `research/verify/*.csv`. Full pytest / mypy / ruff NOT
+  re-run after the last edits. REPLAY QUEUE still running by itself: `runs/playbook/qrun.sh`
+  (two runners pop `runs/playbook/queue.txt`, log `queue.log`; edit the queue only under the lock
+  dir `.qlock`). Landed and NOT yet read: `large3_RK_50k`, `urgent_RK_50k`, `pace_RK_50k`,
+  `share_RK_50k` and whatever follows. Tables read so far are saved in `runs/playbook/tables/`.
+  NEW RESULTS (dev days, RK, 30 min unless said): clip grid by contract (50k: C5 .0317/.0895/
+  .0413/.0481 for ZN/ZF/ZB/UB against B0 .0720/.2459/.1169/.1341; halving the clip gains less
+  each time, C5->C2 significant only in ZF); 25k C5 .0492 (B0 .0959); 10k C5 .0475, C2 .0411,
+  C1 .0359 (B0 .0657, B1 .0581); deciding the next clip 5 ms after the last one filled is
+  cheaper (C5R5 - C5 = -.0054 [-.0077, -.0032]) and spacing clips 5-20 s apart is worse; at
+  5 ms latency the cut is 61% (63% at 1 ms); ZT 50k C5 .0900 against B0 .2680; ZT 1k B1 .0374
+  against B0 .0856. REAL ICEBERGS in the public data (`scripts/iceberg_markout.py`,
+  `research/verify/iceberg_markout.csv`, table `runs/playbook/tables/iceberg_markout.txt`): for
+  orders of 25k+ in total the fully shown ones are run over (10 s markout -.013 at 25-50k, -.089
+  [-.177, -.003] at >=50k) and the replenished ones are not (+.066 [+.007, +.135], +.092
+  [-.032, +.249]); no decay by tranche number. Supports hiding size, on real orders; ZN alone
+  does not show it at >=50k. THREE HOSTILE REVIEWS ARE IN (`runs/review_playbook/codex_astra.md`,
+  `runs/20261214-091451-57877_review-playbook/{grok,agy}.md`; agy NOT read yet). Codex and Grok
+  agree and I ACCEPT the main point: THE CLIP'S GAIN RESTS ON A REPLAY THAT DOES NOT CONSERVE
+  VOLUME: when a child takes a print, the real orders that print filled in history should stay
+  alive ahead of our next child, and the later price path is not history's. Their live guess:
+  0-20% cut against B0, not half; ZF at 50k flat or worse. Do NOT present "50-60%" as a live
+  expectation. NEXT, IN THIS ORDER, BEFORE B2 IS FROZEN: (1) engine stress `Policy.conserve`,
+  off by default: per parent a ledger of displaced lots by price (add the lots of every passive
+  print fill at the print's price); a new child owes the displaced lots standing at its price or
+  better before any print can fill it (cumulative, so the n-th child waits for all earlier
+  ones); optional half-life for their owners cancelling; tests; run B0/B1/C5/C10/C20/B0C10 at
+  50k/25k/10k in RK and full; (2) Grok's check: a child that arrives marketable rests instead
+  of taking; (3) fixes found by the reviews: `_display` must size the pace on the action's due
+  time, not `self.now`; a join already in flight must be dropped when the child it replaces has
+  filled whole; `merged` must also bound the mean difference; `verdict` needs a p for the
+  half-cost gap; assert every order completed; `prereg` must accept only dev / fresh days;
+  B0 with its own size left out of the share (sensitivity); describe absorb as a one-sided
+  price stress, Q50 as untested (one-lot clips at an empty price), "taken" as every kind of
+  taking; (4) only then freeze B2, run the `final` family, write
+  `research/STRATEGY_2026-12-14.md` + private Plotly page + trials `EXEC-PLAY-*` + registration
+  for FRESH sessions (the 13 used test days stay closed: Astra's handoff says so; a data pull
+  needs the owner's OK and a quote), checks, commit, push.

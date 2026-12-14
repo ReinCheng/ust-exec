@@ -1120,3 +1120,46 @@ def test_marketable_slice_is_one_child_order() -> None:
         # an order that shows everything is unchanged: the remainder rests at the limit
         o = _marketable_join(buy, 30, 4, 0)
         assert (o.rem, o.rest_px, o.disp) == (26, 1000, 0)
+
+
+def test_pace_shows_more_when_late() -> None:
+    """``pace_s``: on time the child is the cap; late, the remainder over the turns left; after
+    ``pace_s`` everything. Off by default."""
+    from ustexec.sim import Policy, Sim, VOrder
+
+    def shown(elapsed_s: float, rem: int, **kw: float) -> int:
+        sim = Sim(tick=1, latency_ns=0)
+        o = VOrder(Policy("p", 1.01, 99.0, slice_lots=10, **kw), True, 100, 0, rem=rem)  # type: ignore[arg-type]
+        sim.now = int(elapsed_s * 1e9)
+        return sim._display(o, 500)
+
+    assert shown(0.0, 100) == 10  # no pace: the cap
+    assert shown(0.0, 100, pace_s=300.0, pace_turn_s=30.0) == 10  # 10 turns left: 100 / 10
+    assert shown(150.0, 100, pace_s=300.0, pace_turn_s=30.0) == 20  # 5 turns left
+    assert shown(150.0, 30, pace_s=300.0, pace_turn_s=30.0) == 10  # ahead of schedule: the cap
+    assert shown(285.0, 100, pace_s=300.0, pace_turn_s=30.0) == 100  # under one turn: all of it
+    assert shown(300.0, 100, pace_s=300.0, pace_turn_s=30.0) == 0  # late: 0 = show the remainder
+    assert shown(0.0, 4, pace_s=300.0) == 4  # never more than what is left
+
+
+def test_reload_waits_for_the_book_after_a_slice() -> None:
+    """``reload_ms``: the slice after one that filled whole is decided only that much later.
+    Off by default (the next slice is decided at the end of the event that filled the last)."""
+    rows = [
+        *BASE,  # 1-3 ms; the order (8 lots, shown 4 at a time) arrives at 3 ms, joins at 3.5 ms
+        ("A", "B", 4, 1000, 20),  # joins behind us
+        ("F", "B", 1, 1000, 10),
+        ("C", "B", 1, 1000, 10),
+        ("F", "B", 2, 1000, 5),
+        ("C", "B", 2, 1000, 5),
+        ("F", "B", 4, 1000, 6),  # 9 ms: the 15 lots ahead are gone, our first slice fills whole
+        ("M", "B", 4, 1000, 14),
+        *[("A", "A", 20 + i, 1300, 1) for i in range(8)],  # 11-18 ms: time passes, same touch
+    ]
+    plain = Policy("plain", theta=1.01, stop_ticks=1e9, slice_lots=4)
+    slow = Policy("slow", theta=1.01, stop_ticks=1e9, slice_lots=4, reload_ms=5.0)
+    a, b = run(recs(rows), T, [(3_000_000, True, 8)], [plain, slow], latency_ns=500_000)
+    assert a.passive_qty == b.passive_qty == 4 and a.slice_t == b.slice_t == 9_000_000
+    assert (a.n_join, a.rest_px, a.join_t) == (2, 1000, 10_000_000)  # decided at 9 ms
+    assert (b.n_join, b.rest_px, b.join_t) == (2, 1000, 15_000_000)  # decided at 14 ms
+    assert a.ahead_qty == b.ahead_qty == 14  # both behind what is left of order 4

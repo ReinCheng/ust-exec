@@ -178,6 +178,18 @@ class Policy:
     switch_s: float = 0.0  # after switch_s seconds, finish like B0: show all, cross at switch_theta
     switch_theta: float = 1.01
     slice_lots: int = 0  # show at most slice_lots lots, independent of the touch (0 = off)
+    # Pace (2026-12-14, large orders). A sliced order aims to be done pace_s seconds after its
+    # arrival: the child shown at each join is at least the remainder divided by the number of
+    # turns left, one turn being pace_turn_s seconds (about the time one child takes). An order
+    # that is on time shows its cap, a late one shows more, from pace_s on everything. 0 = off.
+    pace_s: float = 0.0
+    pace_turn_s: float = 30.0
+    # reload_ms > 0: after a displayed slice has filled whole, wait this long before the next slice
+    # is decided, so that it is priced on the book as it stands after the trades that filled it.
+    # (A slice at the back of its level fills when that level is nearly gone; a new slice sent at
+    # once to the same price often arrives after the other side has taken the price over, and
+    # trades there as a taker.) Larger values also space the slices out in time.
+    reload_ms: float = 0.0
     pull_k: float = 0.0  # pull (no cross) when own-side recent traded volume >= pull_k * shown
     pull_wait_ms: float = 100.0  # after a pull, re-join when the mid moves or after this long
     dead_s: float = 0.0  # if nothing filled after dead_s seconds, take the far touch + 1 tick once
@@ -358,6 +370,7 @@ class VOrder:
     back_t: int = 0
     n_back: int = 0  # number of back-offs
     need_slice: bool = False  # a slice finished during this event: plan the next at the event's end
+    slice_t: int = 0  # when the last displayed slice was filled whole (Policy.reload_ms)
     strand_t: int = 0  # follow_ms: when the market first re-formed below our resting price
     n_follow: int = 0  # number of times the order followed the market down (follow_ms)
     lone_fill: int = 0  # lots filled by crossing adds since the current rest became stranded
@@ -613,6 +626,7 @@ class Sim:
                 o.disp = max(0, o.disp - q)
                 if o.disp == 0:
                     # The shown slice is done: it is no longer in the book until the next slice joins.
+                    o.slice_t = self.t_rec
                     self._cancel_rest(o)
 
     def _cancel_rest(self, o: VOrder) -> None:
@@ -641,12 +655,20 @@ class Sim:
             if d <= 0.05:
                 return 0
             frac = 0.10 if d <= 0.25 else 0.05
-            return min(o.rem, max(1, int(frac * touch_q)))
-        if p.slice_lots > 0:
-            return min(o.rem, p.slice_lots)
-        if p.slice_frac > 0:
-            return min(o.rem, max(1, int(p.slice_frac * touch_q)))
-        return 0
+            shown = max(1, int(frac * touch_q))
+        elif p.slice_lots > 0:
+            shown = p.slice_lots
+        elif p.slice_frac > 0:
+            shown = max(1, int(p.slice_frac * touch_q))
+        else:
+            return 0
+        if p.pace_s > 0:
+            left_ns = int(p.pace_s * 1e9) - (self.now - o.t_arr)
+            if left_ns <= 0:
+                return 0  # late: show what is left
+            turns = max(1.0, left_ns / (p.pace_turn_s * 1e9))
+            shown = max(shown, int(-(-o.rem // turns)))  # the remainder over the turns left
+        return min(o.rem, shown)
 
     def _rest_at(self, o: VOrder, px: int, touch_q: int | None = None) -> None:
         """Rest at ``px`` on our own side, behind every real order already at that price."""
@@ -731,6 +753,7 @@ class Sim:
                     # The child is done: nothing rests; the next child is a new order, decided
                     # afresh after this event like a slice that filled passively.
                     o.disp = 0
+                    o.slice_t = self.now
                     return
                 # Part of the child traded: only what is left of this child rests at its limit.
                 o.behind_ref = o.pend_ref
@@ -1169,6 +1192,14 @@ class Sim:
             o.wake_t = o.t_arr + int(p.fresh_wait_s * 1e9)  # join anyway when the wait is over
             return
         elif p.hyst_s > 0 and self._hold_place(o, ts, far_px, imb):
+            return
+        elif (
+            p.reload_ms > 0
+            and o.rest_px == 0
+            and o.slice_t
+            and ts < o.slice_t + int(p.reload_ms * 1e6)
+        ):
+            o.wake_t = o.slice_t + int(p.reload_ms * 1e6)  # the next slice waits for the book
             return
         elif (
             p.improve_wide
