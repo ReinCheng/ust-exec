@@ -1,12 +1,15 @@
-"""Per-order regression against main ab7ba6a, sim.py blob f968553.
+"""Per-order regression against main with synthetic inputs.
 
-The fixture holds SHA-256 digests, one row per arrival in B0, B1, B2 order. It was
-generated once by running this replay with the simulator from git show, never by
-the test itself. Neither market records nor desk inputs are part of the fixture.
+One row per arrival. B0, B1 and B2 were frozen at ab7ba6a (sim.py f968553).
+Replaying all four at 34e0535 (sim.py 0362cfa) matched every original digest
+and supplied the B2v column. The test never generates its own expectations.
+Neither market records nor desk inputs are part of the fixtures.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
+from itertools import batched
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,6 +22,7 @@ from ustexec.mbo import cache_dir, event_cache_dir
 from ustexec.sim import VOrder, run
 
 GOLDEN = Path(__file__).with_name("simfix_main.sha256")
+B2V_GOLDEN = Path(__file__).with_name("simfix_b2v_main.sha256")
 
 
 def _replay() -> list[VOrder]:
@@ -36,7 +40,13 @@ def _replay() -> list[VOrder]:
     ]
     # Fixed synthetic inputs from test_rules, independent of the runner's parameter file.
     with patch.object(rules, "desk_b0", return_value=(0.75, 7.0)):
-        policies = [rules.rule("B0", root), rules.rule("B1", root), rules.b2(root, lots, 1800)]
+        b2 = rules.b2(root, lots, 1800)
+        policies = [
+            rules.rule("B0", root),
+            rules.rule("B1", root),
+            b2,
+            replace(b2, name="B2v", conserve=2),
+        ]
     return run(
         recs,
         rules.TICK[root],
@@ -82,8 +92,10 @@ def _digest(o: VOrder) -> str:
 
 
 def test_default_replay_matches_main_per_order() -> None:
-    expected = GOLDEN.read_text().split()
+    expected = GOLDEN.read_text().splitlines()
+    b2v = B2V_GOLDEN.read_text().splitlines()
     orders = _replay()
-    assert len(orders) == len(expected) == 272 * 3
-    for i, (order, digest) in enumerate(zip(orders, expected, strict=True)):
-        assert _digest(order) == digest, f"arrival {i // 3}, {order.policy.name}"
+    assert len(orders) == 272 * 4
+    for i, (row, old, conserved) in enumerate(zip(batched(orders, 4), expected, b2v, strict=True)):
+        for order, digest in zip(row, [*old.split(), conserved], strict=True):
+            assert _digest(order) == digest, f"arrival {i}, {order.policy.name}"

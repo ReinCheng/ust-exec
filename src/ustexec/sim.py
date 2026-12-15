@@ -296,8 +296,8 @@ class Policy:
     # an aggressor that traded in the same exchange event (it was sent as marketable down to our
     # price), credit it in full whatever lone_kappa / crossadd_credit say; those then apply only to
     # passive adds. With this switch the lone_kappa draw is made once per parent and price, with
-    # I = our REMAINING size / (remaining + nearest far size beyond our price): hiding size or
-    # re-joining cannot change it.
+    # the whole remainder as near size by default. Sim.lone_level_share uses the size standing
+    # at that price when the draw is first needed. Neither mode redraws on a re-join.
     resid_sure: bool = False
     # STRESS, look-ahead in the FILL MODEL only (the rule never sees it): a passive order posted at
     # our lone price trades with us only when the real mid's next change is against us (down for a
@@ -517,6 +517,8 @@ class Sim:
     rng: np.random.Generator = field(default_factory=lambda: np.random.default_rng(0))
     stage_race: bool = False  # combine race_q with the active time-left threshold
     every_event: bool = False  # decide even on an unchanged touch, independent of shared dirty
+    lone_level_share: bool = False  # calibrated draw uses the lots standing at the lone price
+    recheck_hold: bool = False  # conserve 2: check displaced lots again when the child lands
 
     def _lat(self, ts: int) -> int:
         """Delay from a decision on the book as of ``ts`` to its action reaching the exchange.
@@ -772,7 +774,14 @@ class Sim:
         ok = o.lone_draw.get(px)
         if ok is None:
             far_q = self._far_beyond(o, px)
-            i = o.rem / (o.rem + far_q) if far_q > 0 else 1.0
+            near: float = o.rem
+            if self.lone_level_share:
+                # History has cleared this level. Only the displaced lots here and a
+                # child actually resting here count toward its size (depletion_curve).
+                near = o.lag.get(px, 0.0)
+                if o.rest_px == px:
+                    near += o.disp or o.rem  # zero display means the whole remainder rests
+            i = near / (near + far_q) if far_q > 0 else 1.0
             ok = _unit_hash64(o, px) < kap[min(len(kap) - 1, int(i * len(kap)))]
             o.lone_draw[px] = ok
         return ok
@@ -961,7 +970,15 @@ class Sim:
             self._cancel_rest(o)
             return
         far = self.book.best_ask if o.is_buy else self.book.best_bid
-        if o.pend_hold:
+        held = o.pend_hold
+        if self.recheck_hold and o.policy.conserve == 2:
+            # The limit is already in flight. Only its marketability can change.
+            # Use the landing time even when processing a later event (exec_due).
+            self._lag_decay(o, self.act_t or self.now)
+            held = any(
+                v >= 0.5 and ((q >= px) if o.is_buy else (q <= px)) for q, v in o.lag.items()
+            )
+        if held:
             far = 0  # conserve 2: in this parent's book the level still stands; the child rests
         if far and (
             (px >= far) if o.is_buy else (px <= far)
@@ -1208,13 +1225,7 @@ class Sim:
                         continue  # the price is not about to move against us: no seller takes us
                     kap = p.lone_kappa
                     if kap is not None and p.resid_sure:
-                        ok = o.lone_draw.get(o.rest_px)
-                        if ok is None:  # one draw per parent and price: does this level break?
-                            far_q = self._far_beyond(o)
-                            i = o.rem / (o.rem + far_q) if far_q > 0 else 1.0
-                            ok = _unit_hash64(o) < kap[min(len(kap) - 1, int(i * len(kap)))]
-                            o.lone_draw[o.rest_px] = ok
-                        if not ok:
+                        if not self._lone_ok(o, o.rest_px):
                             continue
                     elif kap is not None:  # first calibrated rule (2026-12-13), kept for comparison
                         key = (o.rest_px, o.n_join)
@@ -1950,6 +1961,8 @@ def run(
     recv_since: bool = False,
     stage_race: bool = False,
     every_event: bool = False,
+    lone_level_share: bool = False,
+    recheck_hold: bool = False,
 ) -> list[VOrder]:
     """Replay one instrument-day. ``arrivals`` = (ts_recv ns, is_buy, contracts), sorted by time.
 
@@ -1963,6 +1976,10 @@ def run(
     ``every_event``: decide at every exchange event end (packet end with coalesce), even if
     the touch is unchanged. Otherwise a signal can be missed or seen only because another
     order happened to wake the shared decision pass.
+    ``lone_level_share``: for the one calibrated draw per parent and price, use the displayed
+    child and displaced lots at that price. The default uses the whole parent remainder.
+    ``recheck_hold``: with conserve=2, block a taker join only if displaced lots still stand at
+    the child's limit or better on landing. The default uses the decision-time hold flag.
     ``skip_aggr_fills``: a Fill record that names the aggressor of its own event (a resting order
     that was modified to cross; about 0.8% of Fill records) is not a passive fill and is not
     passed to the fill model. Without it such a record can credit an order of ours that rests,
@@ -1995,6 +2012,8 @@ def run(
         recv_since=recv_since,
         stage_race=stage_race,
         every_event=every_event,
+        lone_level_share=lone_level_share,
+        recheck_hold=recheck_hold,
     )
     if cross is not None:
         sim.cross_ts, sim.cross_v = cross

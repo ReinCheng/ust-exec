@@ -1,14 +1,153 @@
-"""Decision boundaries on hand-built exchange events, one millisecond apart."""
+"""Decision boundaries on hand-built exchange events with explicit latency."""
 
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
-from tests.test_sim import NEVER, T, recs
+from tests.test_sim import NEVER, T, _events, recs
 from ustexec.sim import Policy, VOrder, run
 
 MS = 1_000_000
+
+
+def _first_clip(
+    buy: bool, leave_one: bool = False
+) -> list[tuple[str, str, int, int, int, bool, float]]:
+    """At 5 ms the first four-lot clip fills at 1000 and displaces four lots there."""
+    near, far, step = ("B", "A", T) if buy else ("A", "B", -T)
+    return [
+        ("A", near, 1, 1000, 4, True, 1.0),
+        ("A", far, 2, 1000 + step, 12, True, 2.0),
+        ("A", near, 3, 1000 - step, 20, True, 3.0),  # arrive, join at 4 ms behind #1
+        ("A", near, 4, 1000, 4 + int(leave_one), True, 4.2),  # behind us
+        ("F", near, 1, 1000, 4, False, 5.0),
+        ("C", near, 1, 1000, 4, False, 5.0),
+        ("F", near, 4, 1000, 4, False, 5.0),
+        ("C", near, 4, 1000, 4, True, 5.0),
+    ]
+
+
+@pytest.mark.parametrize("buy", [True, False])
+def test_lone_level_share_counts_only_the_lots_at_the_price(buy: bool) -> None:
+    far = "A" if buy else "B"
+    stream = _events(
+        [
+            *_first_clip(buy),
+            ("A", far, 5, 1000, 7, True, 7.0),
+            ("A", far, 6, 1000, 1, True, 8.0),
+        ]
+    )
+    # At the first draw there are 4 displaced + 4 displayed vs 12 opposite.
+    # Only bin 8 (40%) breaks. Using either 4 alone or the full 96 fails.
+    curve = tuple(float(i == 8) for i in range(20))
+    p = replace(NEVER, slice_lots=4, conserve=2, resid_sure=True, lone_kappa=curve)
+    args = (stream, T, [(3 * MS, buy, 100)], [p])
+    (old,) = run(*args)
+    (fixed,) = run(*args, lone_level_share=True)
+    assert (old.lone_draw, old.rem, old.owe) == ({1000: False}, 96, 4)
+    # Seven lots pay four ahead and fill three. The last lot uses the same
+    # draw after the displaced lots are gone and the child's display shrank.
+    assert (fixed.lone_draw, fixed.rem, fixed.lag) == ({1000: True}, 92, {})
+    assert fixed.src == {"same": 4, "crossadd": 4}
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2])
+def test_lone_level_share_without_a_child_or_without_displaced_lots(mode: int) -> None:
+    # Only bin 5 (4 vs 12) breaks. With lag, the child rests at 900. With
+    # hold, it is still in flight. Without conservation only the child stands.
+    curve = tuple(float(i == 5) for i in range(20))
+    p = replace(NEVER, slice_lots=4, conserve=mode, resid_sure=True, lone_kappa=curve)
+    rows = _first_clip(True)
+    if mode == 0:
+        rows = [*rows[:3], ("C", "B", 1, 1000, 4, True, 4.5)]
+    rows.append(("A", "A", 5, 1000, 2, True, 5.5 if mode == 2 else 7.0))
+    args = (_events(rows), T, [(3 * MS, True, 100)], [p])
+    (old,) = run(*args)
+    (fixed,) = run(*args, lone_level_share=True)
+    assert old.lone_draw == {1000: False}
+    assert fixed.lone_draw == {1000: True}
+    if mode:
+        assert fixed.lag == {1000: 2} and fixed.rem == 96
+    else:
+        assert fixed.rem == 98
+
+
+@pytest.mark.parametrize("buy", [True, False])
+@pytest.mark.parametrize("break_in_flight", [True, False])
+def test_hold_depends_on_displaced_lots_at_landing(buy: bool, break_in_flight: bool) -> None:
+    near, far, step = ("B", "A", T) if buy else ("A", "B", -T)
+    rows = _first_clip(buy, leave_one=break_in_flight)
+    if break_in_flight:
+        # History still quoted 1000 at decision time. The displaced lots
+        # survive when the last real lot cancels before the next child lands.
+        rows.append(("C", near, 4, 1000, 1, True, 5.2))
+    else:
+        # Held at decision time, but flow at a worse price moves all four
+        # displaced lots there before the child reaches its limit of 1000.
+        rows.extend(
+            [
+                ("F", near, 3, 1000 - step, 4, False, 5.2),
+                ("C", near, 3, 1000 - step, 4, True, 5.2),
+            ]
+        )
+    rows.extend([("A", far, 5, 1000, 4, True, 5.5), ("N", "N", 0, 0, 0, True, 8.0)])
+    p = replace(NEVER, slice_lots=4, conserve=2, resid_sure=True, crossadd_credit=0.0)
+    args = (_events(rows), T, [(3 * MS, buy, 8)], [p])
+    (old,) = run(*args)
+    (fixed,) = run(*args, recheck_hold=True)
+    assert old.done == break_in_flight
+    assert fixed.done != break_in_flight
+    if break_in_flight:
+        assert (fixed.rest_px, fixed.join_t, fixed.owe) == (1000, 6 * MS, 4)
+        assert fixed.src == {"same": 4}
+    else:
+        assert fixed.lag == {1000 - step: 4}
+        assert fixed.src == {"same": 4, "aggr": 4}
+
+    # The lag form deliberately joins the real touch and keeps its old fill rules.
+    lag_args = (*args[:3], [replace(p, conserve=1)])
+    assert run(*lag_args, recheck_hold=True) == run(*lag_args)
+
+
+def test_hold_cleared_in_flight_leaves_only_unspent_lots_to_take() -> None:
+    stream = _events(
+        [
+            *_first_clip(True),
+            ("A", "A", 5, 1000, 6, True, 5.5),
+            ("N", "N", 0, 0, 0, True, 8.0),
+        ]
+    )
+    p = replace(NEVER, slice_lots=4, conserve=2, resid_sure=True, lone_kappa=(1.0,))
+    args = (stream, T, [(3 * MS, True, 8)], [p])
+    (old,) = run(*args)
+    (fixed,) = run(*args, recheck_hold=True)
+    # The seller clears all four displaced lots before landing. Only two
+    # of its six lots can still trade with the child at 6 ms.
+    assert old.lag == fixed.lag == {}
+    assert old.rem == 4
+    assert fixed.src == {"same": 4, "aggr": 2}
+    assert (fixed.rem, fixed.disp, fixed.rest_px) == (2, 2, 1000)
+
+
+@pytest.mark.parametrize("half_ms,held", [(0.25, False), (0.4, True)])
+def test_recheck_hold_decays_to_landing_time_only(half_ms: float, held: bool) -> None:
+    # Four lots at 5 ms have decayed to 0.25 or 0.71 at the 6 ms landing.
+    # Both still count at 5.5 ms, neither would count at the next event.
+    stream = _events(
+        [
+            *_first_clip(True),
+            ("A", "A", 5, 1000, 4, True, 5.5),
+            ("N", "N", 0, 0, 0, True, 8.0),
+        ]
+    )
+    p = replace(
+        NEVER, slice_lots=4, conserve=2, crossadd_credit=0.0, conserve_half_s=half_ms / 1000
+    )
+    (o,) = run(stream, T, [(3 * MS, True, 8)], [p], recheck_hold=True)
+    assert o.done != held
+    if held:
+        assert o.owe == pytest.approx(4 * 0.5 ** (1 / half_ms))
 
 
 @pytest.mark.parametrize("buy", [True, False])

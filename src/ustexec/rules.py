@@ -115,6 +115,8 @@ def rule(name: str, root: str, world: str = "RK") -> Policy:
 # The constants are development-day choices. The gain of the clips depends on how the replay
 # treats the real orders that our own fills displaced (three reviews, 2026-12-14): see the note.
 B2_CLIP_K = 5.0  # shown at one time: at most this much DV01, in USD 1,000
+# T5 variant, frozen at 5% of the development median touch (research/CLIP_2026-12-14.md).
+T5_CLIP = {"ZN": 84, "ZF": 46, "ZB": 29, "UB": 21}
 B2_WHOLE = 1.5  # an order of at most this many clips is shown whole
 B2_CLIP_MIN_S = 45.0  # ... and so is any order with this much time or less (it may cross at once)
 # A larger order clips only with this much time or more. Between B2_CLIP_MIN_S and this it is
@@ -136,7 +138,9 @@ def b2_clip(root: str) -> int:
     return max(1, round(B2_CLIP_K * 1000 / DV01_USD[root]))
 
 
-def b2(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
+def b2(
+    root: str, lots: int, allowed_s: float, world: str = "RK", *, clip_lots: int | None = None
+) -> Policy:
     """B2 for an order of ``lots`` contracts that may take ``allowed_s`` seconds.
 
     B1 (rest at the touch, one tick inside a spread of two ticks or more, follow the touch at
@@ -144,7 +148,8 @@ def b2(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
     - crossing by time left: B0's imbalance cross is switched on for the last 45 s only, with a
       lower threshold in the last 20 s and the last 5 s; what is left at the deadline is swept;
     - clips: an order larger than B2_WHOLE clips that has B2_CLIP_FROM_S seconds or more shows
-      one clip at a time; when a clip has filled, the next one joins the touch as a new order;
+      one clip at a time. ``clip_lots`` overrides only the displayed clip. Eligibility always
+      uses the standard 5k clip. Each new child joins the touch after the last one fills.
     - pace: the clip grows to the remainder divided by the turns left when the order falls behind
       an even pace that ends at B2_PACE of the time allowed; a child placed after that time shows
       everything.
@@ -165,6 +170,10 @@ def b2(root: str, lots: int, allowed_s: float, world: str = "RK") -> Policy:
         "cross_stages": tuple((left, 0.0, theta + add) for left, add in B2_STAGES),
     }
     if large and allowed_s >= B2_CLIP_FROM_S:
+        if clip_lots is not None:
+            if clip_lots <= 0:
+                raise ValueError("clip_lots must be positive")
+            clip = clip_lots
         changes |= {
             "slice_lots": clip,
             "pace_s": B2_PACE * float(allowed_s),

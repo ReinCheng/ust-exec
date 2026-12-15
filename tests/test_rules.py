@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from ustexec import rules
+from ustexec.lifetime import lots_for
 
 
 @pytest.fixture
@@ -51,16 +53,44 @@ def test_b2_clips_and_paces_a_large_order(desk: tuple[float, float]) -> None:
     assert short.slice_lots == 0 and short.pace_s == 0.0 and short.cross_stages == p.cross_stages
 
 
+@pytest.mark.parametrize("root,clip", [("ZN", 84), ("ZF", 46), ("ZB", 29), ("UB", 21)])
+@pytest.mark.parametrize("size_k", [5, 10, 50])
+@pytest.mark.parametrize("allowed_s", [30, 60, 120, 300, 1800])
+def test_b2_clip_override_keeps_the_original_gate(
+    desk: tuple[float, float], root: str, clip: int, size_k: int, allowed_s: int
+) -> None:
+    lots = lots_for(root, size_k)
+    base = rules.b2(root, lots, allowed_s)
+    assert rules.b2(root, lots, allowed_s, clip_lots=None) == base
+    assert rules.T5_CLIP[root] == clip
+    variant = rules.b2(root, lots, allowed_s, clip_lots=rules.T5_CLIP[root])
+    if size_k > 7.5 and allowed_s >= 300:
+        assert base.slice_lots == rules.b2_clip(root)
+        assert variant == replace(base, slice_lots=clip)
+    else:
+        assert base.slice_lots == 0
+        assert variant == base
+
+
+def test_b2_clip_override_at_the_lot_boundary(desk: tuple[float, float]) -> None:
+    # ZN's override is larger, ZF's smaller. Neither can move the first clipped lot.
+    for root in ("ZN", "ZF"):
+        last_whole = int(rules.B2_WHOLE * rules.b2_clip(root))
+        clip = rules.T5_CLIP[root]
+        assert rules.b2(root, last_whole, 300, clip_lots=clip).slice_lots == 0
+        assert rules.b2(root, last_whole + 1, 300, clip_lots=clip).slice_lots == clip
+        with pytest.raises(ValueError, match="clip_lots"):
+            rules.b2(root, last_whole + 1, 300, clip_lots=0)
+
+
 def test_b2_is_the_desk_rule_for_a_large_order_with_a_few_minutes(
     desk: tuple[float, float],
 ) -> None:
-    import dataclasses
-
     clip = rules.b2_clip("ZN")
     for allowed in (rules.B2_CLIP_MIN_S + 1, 120.0, rules.B2_CLIP_FROM_S - 1):
         p = rules.b2("ZN", 10 * clip, allowed, "RK")
-        b0 = dataclasses.replace(rules.rule("B0", "ZN", "RK"), timer=True, horizon_s=allowed)
-        assert p.name == "B2" and dataclasses.replace(p, name="B0") == b0
+        b0 = replace(rules.rule("B0", "ZN", "RK"), timer=True, horizon_s=allowed)
+        assert p.name == "B2" and replace(p, name="B0") == b0
     # a small order with the same time is B2 proper
     assert rules.b2("ZN", clip, 120.0, "RK").theta == 1.01
 
