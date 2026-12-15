@@ -133,6 +133,11 @@ short queue of a level that has just formed (`research/ARRIVALS_2026-12-14.md` s
 `playbook.py prereg runs/prereg_strategy_fresh_move10 fresh move10`. Its development values are
 appended below when its development cells end.
 
+Development values of the `move10` read (added 2026-12-15 from `research/trials.csv`, ids
+`EXEC-ARR-move10-final_RK_*-B2v@1800`; reported, no verdict): B2v minus B0, 30 minutes, central world,
+volume conserved: 50k -0.0579 [-0.0696, -0.0458]; 25k -0.0245 [-0.0285, -0.0202]; 10k -0.0068
+[-0.0097, -0.0037].
+
 ## Amendment 3 (2026-12-14 night, before any session after 2026-12-13 was replayed)
 
 After an independent red-team review (Antigravity, Gemini 4 Neon XHigh; `runs/swarm/`):

@@ -278,7 +278,7 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   `databento_download.py --wave D` ($0 guard) after 12-23 and on 2027-01-16 (or weekly).
   Owner approved WEEKLY pulls: app scheduled task `ust-weekly-data-pull` (Sundays ~10:30 NY) runs
   `scripts/weekly_pull.sh` (waves D+B at $0, ust-alpha norm/flow, `scripts/fresh_status.py`). First
-  pull 2026-12-14: all $0, 0 of 18 sessions yet. Never write runs/fresh_days.txt before all 18 are in.
+  pull 2026-12-14: all $0, 0 of 17 sessions yet (18 before Amendment 1). Never write runs/fresh_days.txt before all 17 are in.
 - 2026-12-15 early: LOOK DAY 2026-12-14 replayed with every registered cell (SUMMARY section 9,
   commit 0666046): B2 cheaper than B0 in every reported cell, all inside the development range;
   harsh world 50k with 5 min again the weak cell. That day's MBO (pulled early to a scratch folder)
@@ -286,7 +286,6 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   A PRIVATE study runs under `private/` (git-ignored; never commit, publish or give to external AIs
   anything from it; its notes live there). Side tracks started 04:05 (workflow exec-side-tracks):
   simulator trap fixes as opt-in options on branch `simfix-2026-12-15` (worktree
-  ~/Desktop/ust-exec-simfix; review before merging), T5v review + Amendment 4 draft
-  (`research/AMENDMENT4_T5V_DRAFT.md`, not yet part of the registration), untested review ideas
+  ~/Desktop/ust-exec-simfix; review before merging), T5v review (done: NOT registered, `research/T5V_REVIEW_2026-12-15.md`; no amendment drafted), untested review ideas
   (`runs/ideas/{large,zt,death}`), completeness audit (`runs/audit/OPEN_ITEMS.md`). Trial rows from
   these land in `runs/*/trials_rows.csv` and must be appended to `research/trials.csv` before commit.

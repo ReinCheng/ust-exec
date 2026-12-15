@@ -8,7 +8,7 @@ Databento's free metadata calls (`get_cost`, `get_billable_size`, `get_record_co
 ## What the registered tests need
 
 Both open registrations (`PREREG_STRATEGY_2026-12-14.md` for B2 on large orders,
-`PREREG_TIME_LEFT_2026-12-13.md` for small orders) read the same 18 sessions: every full session
+`PREREG_TIME_LEFT_2026-12-13.md` for small orders) read the same 17 sessions (18 before Amendment 1 made 2026-12-14 a look day): every full session
 from 2026-12-14 to 2027-01-15, without 2026-12-24 to 2027-01-01. The replay reads only the
 order-by-order data (MBO, `src/ustexec/mbo.py`), for the set already held: eight Treasury roots
 (ZT, Z3N, ZF, ZN, TN, TWE, ZB, UB), front and second contract, one file per UTC day, dataset
@@ -42,8 +42,8 @@ file immediately before sending it and refuses anything above USD 0 (`CostGuardE
 in ust-alpha's data folder, which ust-exec reads but never writes. The first session (2026-12-14)
 stays free until about 2027-01-15, so two pulls are enough: one after 2026-12-23 (sessions 12-14
 to 12-23) and one on 2027-01-16 (sessions 01-02 to 01-15). A weekly pull leaves more margin.
-After each pull `scripts/fresh_status.py` says which of the 18 sessions are in; `runs/fresh_days.txt`
-is written once, when all 18 are in, just before the registered replays (fewer than 10 means no
+After each pull `scripts/fresh_status.py` says which of the 17 sessions are in; `runs/fresh_days.txt`
+is written once, when all 17 are in, just before the registered replays (fewer than 10 means no
 read).
 
 ## Decision (owner, 2026-12-14): pull weekly

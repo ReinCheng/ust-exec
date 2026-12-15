@@ -6,3 +6,4 @@ files=$(git diff --cached --name-only --diff-filter=ACM)
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy src
+uv run --locked pytest -q
