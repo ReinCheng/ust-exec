@@ -299,3 +299,6 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   `runs/simfix/full_real.log`, `runs/simfix/conserve_real.csv` (results go into a research note).
   S2 T5v review: not registered (`research/T5V_REVIEW_2026-12-15.md`). S6 Grok audit fixes 3ff53bc.
   Next side tracks: S3 large-order ideas, S4 ZT rule + implied liquidity, S5 level-death filter.
+- 2026-12-15 evening: the PRIVATE study (details only under `private/`) ended with one pre-registered
+  holdout read that FAILED for its combined candidate; only a weaker single lead remains, to be tested on
+  new data or by the owner's own live split test. Nothing from it is in the public repo.
