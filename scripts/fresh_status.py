@@ -23,6 +23,10 @@ from ustexec.mbo import config_path, data_root, mbo_days
 FIRST, LAST = dt.date(2026, 12, 15), dt.date(2027, 1, 15)
 GAP = (dt.date(2026, 12, 24), dt.date(2027, 1, 1))  # left out by the registrations
 LAST_USED_DAY = "20261211"
+LOOK_DAYS = ("20261214",)
+HOLIDAY_NOTE = (
+    f"Holiday sessions {GAP[0]} through {GAP[1]} are excluded. If pulled, report them separately."
+)
 
 
 def registered_sessions() -> list[str]:
@@ -33,6 +37,13 @@ def registered_sessions() -> list[str]:
             out.append(d.strftime("%Y%m%d"))
         d += dt.timedelta(days=1)
     return out
+
+
+def holiday_sessions() -> set[str]:
+    return {
+        (GAP[0] + dt.timedelta(days=i)).strftime("%Y%m%d")
+        for i in range((GAP[1] - GAP[0]).days + 1)
+    }
 
 
 def paid_files() -> list[str]:
@@ -65,6 +76,9 @@ def main() -> int:
     bad = paid_files()
     print("pulled files that cost money:", "; ".join(bad) or "none")
     print("look day 2026-12-14 (not registered):", "in" if "20261214" in have else "not yet")
+    print(HOLIDAY_NOTE)
+    if pulled := have & holiday_sessions():
+        print("holiday dates in the folder:", " ".join(sorted(pulled)))
     if len(got) == len(sessions):
         print("ALL 17 SESSIONS IN: ready for the registered reads (start them by hand).")
     return 1 if bad else 0

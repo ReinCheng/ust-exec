@@ -22,7 +22,7 @@ from pathlib import Path
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from playbook import LOOK_DAYS, wide
+from playbook import wide
 
 from ustexec.mbo import REPO
 
@@ -41,11 +41,9 @@ def run() -> None:
             cmd += [roots] if roots else []
             print(" ".join(cmd[4:]), flush=True)
             subprocess.run(cmd, check=True, cwd=REPO)
-    days = LOOK / "days.txt"
-    days.write_text("\n".join(LOOK_DAYS) + "\n")
     for arr in DEV:
         out = LOOK / f"time_left_{arr}.parquet"
-        cmd = [*py, "scripts/time_left.py", "prereg-run", str(out), str(days), arr]
+        cmd = [*py, "scripts/time_left.py", "look", str(out), arr]
         print(" ".join(cmd[4:]), flush=True)
         subprocess.run(cmd, check=True, cwd=REPO)
 

@@ -162,3 +162,29 @@ After an independent red-team review (Antigravity, Gemini 4 Neon XHigh; `runs/sw
 Development values of the tick read under the weighted test: H1m p 0.00001 (Holm 0.00002), H2m p
 0.00001 (Holm 0.00002), H3m p 0.00261 (Holm 0.00261; day-mean test 0.00092); means and intervals
 as in Amendment 2. All three would pass.
+
+## Amendment 4 (2026-12-15, after the look day 2026-12-14 was replayed under Amendment 1, before any registered session was replayed)
+
+**Exchange timestamps later than receipt.** The look day showed a few records per contract whose
+`ts_event` is later than `ts_recv` (ZN 123, ZF 89, ZB 1, UB 67; ZT, outside the registered FIFO cells,
+127; of 2-6 million records each). The exchange-time cache refuses such records by default. For the
+registered reads:
+
+- Before replay, count the records with `ts_event > ts_recv` in each registered front contract's
+  session file (the whole file, records outside the arrival window included).
+- For the exchange clock use `min(ts_event, ts_recv)` on each such record, in feed order
+  (`USTEXEC_CAP_TS_EVENT=1`; counts are written beside the cache). `ts_recv`, the source file,
+  arrival sampling and latency are unchanged. Reads on the receive clock are unaffected.
+- Report, for every session, each symbol's affected count, record count and share, zeros included.
+- **Refuse the whole session if any registered symbol has more than 250 affected records or more than
+  0.01% of its records affected** (`affected > 250` or `10_000 * affected > total`). Do not shorten the
+  list silently, substitute another day or relax the limits after seeing results.
+
+**Enforcement of the session list.** Both registered runners now check the day list in code
+(`scripts/fresh_read.py`): every day must be a registered session (`scripts/fresh_status.py`), at least
+10 of them, no look day, no day of the holiday gap (2026-12-24 to 2027-01-01, reported apart if pulled),
+no duplicates; the read is claimed in `runs/registered_reads/` before any replay, and a second read of
+the same registration and arrival mode is refused unless an explicit override is given, which is logged.
+The order-weighted sign test of Amendment 3 is now also what `playbook.py verdict()` prints on tick reads.
+
+No change to the hypotheses, rules, fill models, statistics or pass conditions.

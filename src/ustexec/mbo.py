@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import tomllib
 from dataclasses import dataclass
@@ -83,17 +84,34 @@ def build_cache(day: str, symbols: list[str]) -> None:
             _write_cache(d)
 
 
+def cap_ts_event() -> bool:
+    """Only an explicit opt-in permits exchange timestamps later than receipt."""
+    return os.environ.get("USTEXEC_CAP_TS_EVENT") == "1"
+
+
 def event_cache_dir() -> Path:
-    """Folder of the ``ts_event`` side caches (beside the record caches, never mixed with them)."""
+    """Keep opt-in corrections out of the strict exchange clock, including on cache hits."""
     c = cache_dir()
-    return c.with_name(c.name + "_ev")
+    return c.with_name(c.name + ("_ev_capped" if cap_ts_event() else "_ev"))
+
+
+def _event_files(day: str, symbol: str) -> list[Path]:
+    files = event_cache_dir().glob(f"{day}_{symbol}_*.npy")
+    if cap_ts_event():
+        # A capped clock without its counts is incomplete. Rebuild it on a miss.
+        return [p for p in files if p.with_suffix(".json").is_file()]
+    return list(files)
 
 
 def build_event_cache(day: str, symbols: list[str]) -> None:
     """Cache the matching-engine time (``ts_event``) of every record of each listed symbol, in the
-    order of ``load_day``. Checked against the record cache when there is one."""
+    order of ``load_day``. Checked against the record cache when there is one.
+
+    USTEXEC_CAP_TS_EVENT=1 caps late stamps at ts_recv and writes counts beside each array.
+    The default rejects late stamps, even if a capped cache has already been built.
+    """
     folder = event_cache_dir()
-    have = {p.name.split("_")[1] for p in folder.glob(f"{day}_*.npy")}
+    have = {p.name.split("_")[1] for p in _event_files(day, "*")}
     todo = [s for s in symbols if s not in have]
     if not todo:
         return
@@ -101,22 +119,34 @@ def build_event_cache(day: str, symbols: list[str]) -> None:
     for d in _from_store(day, todo).values():
         ev = np.ascontiguousarray(d.recs["ts_event"].astype(np.int64))
         recv = d.recs["ts_recv"].astype(np.int64)
-        if int((ev > recv).sum()):
-            raise ValueError(f"{day} {d.symbol}: ts_event after ts_recv on some records")
+        capped = int((ev > recv).sum())
+        if capped:
+            if not cap_ts_event():
+                raise ValueError(f"{day} {d.symbol}: ts_event after ts_recv on some records")
+            np.minimum(ev, recv, out=ev)
         hit = sorted(cache_dir().glob(f"{day}_{d.symbol}_*.npy"))
         if hit and not np.array_equal(np.load(hit[0])["ts_recv"].astype(np.int64), recv):
             raise ValueError(f"{day} {d.symbol}: record cache and day file disagree")
         tmp = folder / f".{d.day}_{d.symbol}_{os.getpid()}.npy"
+        path = folder / f"{d.day}_{d.symbol}_{d.instrument_id}.npy"
         np.save(tmp, ev)
-        tmp.rename(folder / f"{d.day}_{d.symbol}_{d.instrument_id}.npy")
+        if cap_ts_event():
+            # One sidecar per symbol so independent workers never update the same day total.
+            counts = {"day": day, "symbol": d.symbol, "records": len(ev), "capped": capped}
+            sidecar = tmp.with_suffix(".json")
+            sidecar.write_text(json.dumps(counts) + "\n")
+            sidecar.rename(path.with_suffix(".json"))
+        tmp.rename(path)
 
 
 def load_event_ts(day: str, symbol: str) -> np.ndarray:
     """``ts_event`` (ns) of every record of ``load_day(day, symbol)``, same order (``sim.run``'s
     exchange clock). Read from the side cache, which is built from the day file on a miss."""
-    if not any(event_cache_dir().glob(f"{day}_{symbol}_*.npy")):
+    files = _event_files(day, symbol)
+    if not files:
         build_event_cache(day, [symbol])
-    out: np.ndarray = np.load(min(event_cache_dir().glob(f"{day}_{symbol}_*.npy")))
+        files = _event_files(day, symbol)
+    out: np.ndarray = np.load(min(files))
     return out
 
 

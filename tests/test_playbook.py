@@ -45,9 +45,10 @@ def test_sign_p_is_exact_and_one_sided() -> None:
         P.sign_p(_series({f"d{i}": [0.0] for i in range(21)}))
 
 
-def test_registered_read_refuses_used_days(tmp_path: Path) -> None:
-    job = ("20261123", "ZN", 50.0, "RK", "final", 2, 1000, True)  # a test day, even registered
-    with pytest.raises(ValueError):
+def test_registered_read_refuses_used_days(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(P, "dev_days", lambda: ["20261029"])
+    job = ("20261123", "ZN", 50.0, "RK", "final", 2, 1000, True, "time", 0.0)
+    with pytest.raises(ValueError, match="development days"):
         P.one(job)
     with pytest.raises(SystemExit):
         P.prereg(tmp_path, "test")
@@ -123,3 +124,32 @@ def test_weighted_sign_flip_matches_the_order_weighted_mean() -> None:
     t = _series({"a": [-1.0] * 9, "b": [2.0], "c": [1.0]})
     assert t.mean() < 0
     assert P.sign_p_weighted(t) < P.sign_p(t)
+
+
+@pytest.mark.parametrize(
+    ("arr", "expected"), [("move", 0.5), ("move10", 0.5), ("time", 0.875), (None, 0.875)]
+)
+def test_verdict_and_registration_use_the_same_sign_test(
+    arr: str | None,
+    expected: float,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The busy day outweighs both quiet days together only when flipping sums.
+    diffs = _series({"a": [-1.0] * 9, "b": [2.0], "c": [1.0]})
+    rows = [
+        ("ZN", day, i, True, f"{rule}@1800", 0.2 + diff, 1.0)
+        for (day, i), x in diffs.items()
+        for rule, diff in (("B0", 0.0), ("B1", 0.0), ("B2", x), ("B2v", x))
+    ]
+    data = pd.DataFrame(rows, columns=[*P.KEY, "rule", "cost_ticks", "dur_s"])
+    if arr is not None:
+        data["arr"] = arr
+    data.to_parquet(tmp_path / "final_RK_50k.parquet")
+    monkeypatch.setattr(P, "dev_days", list)
+    assert P.main(["verdict", str(tmp_path)]) == 0
+    output = capsys.readouterr().out
+    line = next(s for s in output.splitlines() if s.strip().startswith("1800s "))
+    assert line.count(f"{expected:.5f}") == 2  # B2 - B0 and the half-cost gap
+    assert f"p {expected:.5f}, Holm" in output  # registered B2v - B0

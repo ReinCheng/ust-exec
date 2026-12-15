@@ -112,11 +112,10 @@ large_cap_dev.py).
   sources  <orders.parquet>
   ladder   <folder> <world> <allowed_s> <rule,rule,...>   one line per order size and rule
   matrix   <folder> <family prefix> <size_k> <allowed_s> <rule,rule,...>   one block per world
-  prereg   <folder> dev|fresh [arrivals=time|move|move10]
-           the final family (B0, B1, B2) in the registered cells; ``fresh``
-           reads the sessions listed in runs/fresh_days.txt (all after 2026-12-11): once, and only
-           after the registration file exists. The 13 test days of November 23 to December 11
-           have been read four times and are refused.
+  prereg   <folder> dev|fresh [arrivals=time|move|move10] [--override-reread]
+           the final family (B0, B1, B2) in the registered cells. ``fresh`` reads registered
+           sessions from runs/fresh_days.txt once per arrival mode. Repeats require an explicit
+           logged override and an unused output folder.
   look     <folder> <size_k> <world> [arrivals=time|move] [contracts]
            the final family on the look days (LOOK_DAYS: sessions shown before the registered
            read at the owner's request, never part of it), as often as wanted
@@ -131,6 +130,7 @@ from __future__ import annotations
 import dataclasses
 import re
 import sys
+from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -139,6 +139,8 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fresh_read import check_dev_days, claim_read, read_options
+from fresh_status import LAST_USED_DAY, LOOK_DAYS, registered_sessions
 from patience import NOX, ROOTS, STRICT
 from replay_b0 import arrivals
 from ticks import MODES as TICK_MODES
@@ -163,10 +165,6 @@ LARGE_S = (300, 1800)
 FINAL_S = (30, 60, 120, 300, 900, 1800)
 STRESS_S = (120, 300, 1800)  # times allowed at which the final rules are also replayed stressed
 PREREG_FILE = "research/PREREG_STRATEGY_2026-12-14.md"
-LAST_USED_DAY = "20261211"  # the last session any study has read: fresh data starts after it
-# Sessions after LAST_USED_DAY shown at the owner's request before the registered read; never part
-# of a registered read (Amendment 1 of the registration, 2026-12-14).
-LOOK_DAYS = ("20261214",)
 # (size in USD 1,000 of DV01, fill world) of the registered read; the first cell is the primary one
 PREREG_CELLS = (
     (50.0, "RK"),
@@ -500,7 +498,10 @@ def policies(root: str, world: str, family: str, size_k: float = 0.0) -> list[Po
 
 def one(job: Job) -> pd.DataFrame:
     day, root, size_k, world, family, every, lat_us, registered, arr, rate = job
-    if day not in dev_days() and not (registered and day > LAST_USED_DAY):
+    if day > LAST_USED_DAY:
+        if not registered or (day not in LOOK_DAYS and day not in registered_sessions()):
+            raise ValueError("only registered fresh sessions or designated look days")
+    elif day not in dev_days():
         raise ValueError("development days, or registered fresh sessions, only")
     if registered and arr not in ("time", REGISTERED_TICK_MODE, REPORTED_TICK_MODE):
         msg = f"the registered reads draw arrivals on the clock or on {REGISTERED_TICK_MODE} ticks"
@@ -566,7 +567,7 @@ def replay(
     days: list[str] | None = None,
     arr: str = "time",
 ) -> None:
-    """One cell. ``days`` is given by ``prereg`` only (a registered read of the test days)."""
+    """One cell. ``prereg`` and ``look`` supply their own day lists."""
     if arr not in ARRIVALS:
         raise SystemExit(f"arrivals must be one of {ARRIVALS}")
     folder.mkdir(parents=True, exist_ok=True)
@@ -594,7 +595,7 @@ def replay(
     out.to_parquet(folder / f"{family}_{world}_{size_k:g}k{tag}.parquet")
 
 
-def prereg(folder: Path, which: str, arr: str = "time") -> None:
+def prereg(folder: Path, which: str, arr: str = "time", *, override_reread: bool = False) -> None:
     """The final family in the registered cells: on the development days (``dev``, as often as
     wanted) or on fresh sessions (``fresh``: once, after the registration file exists). The 13
     test days of 2026-11-23 to 2026-12-11 are closed: they have been read four times. ``arr``:
@@ -606,6 +607,7 @@ def prereg(folder: Path, which: str, arr: str = "time") -> None:
         )
     if which == "dev":
         days = dev_days()
+        check_dev_days(days)
     elif which == "fresh":
         if not (REPO / PREREG_FILE).is_file():
             raise SystemExit(f"{PREREG_FILE} is missing: register before the read")
@@ -615,10 +617,7 @@ def prereg(folder: Path, which: str, arr: str = "time") -> None:
         if not listed.is_file():
             raise SystemExit("runs/fresh_days.txt is missing: it lists the sessions of the read")
         days = listed.read_text().split()
-        if not days or min(days) <= LAST_USED_DAY:
-            raise SystemExit(f"fresh sessions only: every day must be after {LAST_USED_DAY}")
-        if set(days) & set(LOOK_DAYS):
-            raise SystemExit(f"look days are not part of the registered read: {LOOK_DAYS}")
+        claim_read(REPO, "strategy", arr, days, folder, override_reread=override_reread)
     else:
         raise SystemExit("prereg <folder> dev|fresh")
     for size_k, world in PREREG_CELLS:
@@ -651,6 +650,15 @@ def sign_p(d: pd.Series) -> float:
     return float(((signs * by).mean(axis=1) <= by.mean() + 1e-15).mean())
 
 
+def _sign_test(path: Path) -> Callable[[pd.Series], float]:
+    """Amendment 3 weights tick reads by order. Legacy files without arr used the clock."""
+    if "arr" in pq.read_schema(path).names and (
+        str(pd.read_parquet(path, columns=["arr"])["arr"].iloc[0]) != "time"
+    ):
+        return sign_p_weighted
+    return sign_p
+
+
 # The registered hypotheses of research/PREREG_STRATEGY_2026-12-14.md: (name, cell, rule, base,
 # seconds allowed, minimum meaningful effect in ticks a lot). Each says "rule costs less than base
 # on the same orders, with traded volume conserved (level holding), central fill world".
@@ -674,12 +682,7 @@ def registered(folder: Path) -> None:
         w = wide(path)
         d = w[f"{rule_}@{allowed}"] - w[f"{base}@{allowed}"]
         lo, hi = boot(d)
-        # tick reads (cells with an arrivals column other than the clock): order-weighted sign flip
-        weighted = (
-            "arr" in pq.read_schema(path).names
-            and str(pd.read_parquet(path, columns=["arr"])["arr"].iloc[0]) != "time"
-        )
-        pv = sign_p_weighted(d) if weighted else sign_p(d)
+        pv = _sign_test(path)(d)
         rows.append((name, cell, rule_, base, allowed, mme, (float(d.mean()), lo, hi, pv)))
     ps = sorted((r[6][3], i) for i, r in enumerate(rows) if r[6] is not None)
     holm: dict[int, float] = {}
@@ -707,6 +710,7 @@ def verdict(folder: Path) -> None:
     rules with traded volume conserved."""
     for path in sorted(folder.glob("final_*.parquet")):
         w, dur = wide(path), wide(path, "dur_s")
+        p_value = _sign_test(path)
         days = w.index.get_level_values("day")
         kind = "development" if set(days) <= set(dev_days()) else "FRESH"
         print(f"\n== {path.stem}: {len(w):,} orders on {days.nunique()} {kind} days")
@@ -726,8 +730,8 @@ def verdict(folder: Path) -> None:
             print(
                 f"{d:6d}s {b0.mean():7.4f} {b1.mean():7.4f} {c.mean():7.4f} "
                 f"{x.mean():+8.4f} [{xl:+.4f}, {xh:+.4f}] {int((by < 0).sum()):2d}/{len(by):2d} "
-                f"{sign_p(x):7.5f} {100 * (1 - c.mean() / b0.mean()):4.0f}% "
-                f"{g.mean():+8.4f} [{gl:+.4f}, {gh:+.4f}] {sign_p(g):7.5f} "
+                f"{p_value(x):7.5f} {100 * (1 - c.mean() / b0.mean()):4.0f}% "
+                f"{g.mean():+8.4f} [{gl:+.4f}, {gh:+.4f}] {p_value(g):7.5f} "
                 f"{y.mean():+8.4f} [{yl:+.4f}, {yh:+.4f}] | "
                 f"{100 * (b0 >= 2).mean():6.2f}% {100 * (c >= 2).mean():5.2f}% {w5[0]:6.2f} "
                 f"{w5[1]:5.2f} {dur[f'B0@{d}'].mean():9.1f} {dur[f'B2@{d}'].mean():6.1f} "
@@ -1132,8 +1136,9 @@ def main(argv: list[str]) -> int:
             Path(argv[1]), float(argv[2]), argv[3], "final", 2, roots, 1000, list(LOOK_DAYS), arr
         )
         return 0
-    if len(argv) in (3, 4) and argv[0] == "prereg":
-        prereg(Path(argv[1]), argv[2], argv[3] if len(argv) == 4 else "time")
+    if len(argv) >= 3 and argv[0] == "prereg":
+        arr, override = read_options(argv[3:])
+        prereg(Path(argv[1]), argv[2], arr, override_reread=override)
         return 0
     if len(argv) == 2 and argv[0] == "verdict":
         verdict(Path(argv[1]))

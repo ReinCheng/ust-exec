@@ -283,9 +283,19 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   commit 0666046): B2 cheaper than B0 in every reported cell, all inside the development range;
   harsh world 50k with 5 min again the weak cell. That day's MBO (pulled early to a scratch folder)
   has a few hundred records with ts_event > ts_recv; capped for the look day only (runs/look/NOTES.txt).
-  A PRIVATE study runs under `private/` (git-ignored; never commit, publish or give to external AIs
-  anything from it; its notes live there). Side tracks started 04:05 (workflow exec-side-tracks):
+  A PRIVATE study runs under `private/` (git-ignored; never commit or publish anything from it;
+  since 2026-12-15 the owner allows Codex, Grok and Antigravity to read it; its notes live there). Side tracks started 04:05 (workflow exec-side-tracks):
   simulator trap fixes as opt-in options on branch `simfix-2026-12-15` (worktree
   ~/Desktop/ust-exec-simfix; review before merging), T5v review (done: NOT registered, `research/T5V_REVIEW_2026-12-15.md`; no amendment drafted), untested review ideas
   (`runs/ideas/{large,zt,death}`), completeness audit (`runs/audit/OPEN_ITEMS.md`). Trial rows from
   these land in `runs/*/trials_rows.csv` and must be appended to `research/trials.csv` before commit.
+- 2026-12-15 morning: side tracks S1-S1c merged, each written by Codex gpt-6.3-astra in the worktree
+  ~/Desktop/ust-exec-simfix and reviewed by Claude: opt-in simulator options `stage_race`,
+  `every_event` (34e0535), `lone_level_share`, `recheck_hold`, `rules.b2(clip_lots=)` (946ecb9);
+  registration safety (this commit): Amendment 4 to both registrations (cap of `ts_event > ts_recv`
+  with refusal limits, `USTEXEC_CAP_TS_EVENT=1`), `scripts/fresh_read.py` enforces the registered
+  session list and one read per registration and arrival mode, `verdict()` uses the weighted sign test.
+  Golden tests keep every default bit-identical. 17-day measurements with the real parameters:
+  `runs/simfix/full_real.log`, `runs/simfix/conserve_real.csv` (results go into a research note).
+  S2 T5v review: not registered (`research/T5V_REVIEW_2026-12-15.md`). S6 Grok audit fixes 3ff53bc.
+  Next side tracks: S3 large-order ideas, S4 ZT rule + implied liquidity, S5 level-death filter.

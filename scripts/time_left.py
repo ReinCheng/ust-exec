@@ -39,10 +39,10 @@ the candidate and the three-stage variant with 10 and 30 minutes, same worlds an
 The pre-registered read (`research/PREREG_TIME_LEFT_2026-12-13.md`): B0, B1, the candidate and the
 three-stage variant with 30 s to 30 minutes, both worlds, three sizes, timer on.
 
-  prereg-run    replay the days listed in a file (one YYYYMMDD a line; `dev` = development days);
-                refuses the test days of `runs/test_days.txt`. Optional last argument: the
-                arrivals, `time` (the clock, default) or `move` (on every change of the mid,
-                `scripts/ticks.py`; amendment of 2026-12-14)
+  prereg-run    <out> <days file>|dev [time|move|move10] [--override-reread]
+                replay registered sessions (one YYYYMMDD a line) once per arrival mode.
+                Repeats require a logged override and a new output. Dev runs are unrestricted.
+  look          <out> [time|move] replay only the look day, outside the registration
   prereg-table  costs by deadline and the three pre-registered statistics
   regime        the longest deadline in a result file, order by order: where the cost of B0 and
                 B1 comes from, how long B1 takes, cost by hour of arrival
@@ -76,11 +76,13 @@ import numpy as np
 import pandas as pd
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from fresh_read import check_dev_days, claim_read, read_options
+from fresh_status import LOOK_DAYS
 from replay_b0 import arrivals
 from ticks import arrivals_on_ticks, keep_rate
 
 from ustexec.lifetime import dev_days, lots_for
-from ustexec.mbo import load_day, load_event_ts
+from ustexec.mbo import REPO, load_day, load_event_ts
 from ustexec.rules import TICK, rule
 from ustexec.sim import Policy, VOrder, run
 
@@ -311,22 +313,22 @@ def replay4(out: Path) -> None:
     replay(out, grid=4)
 
 
-def prereg_run(out: Path, days_file: str, arr: str = "time") -> None:
+def prereg_run(
+    out: Path, days_file: str, arr: str = "time", *, override_reread: bool = False
+) -> None:
     """The pre-registered replay on the days of ``days_file``; never on a test day. ``arr``: the
     clock (registered 2026-12-13) or the registered tick mode (amendment of 2026-12-14)."""
     if arr not in ("time", "move", "move10"):
         raise SystemExit("registered arrivals: time, move or move10 (reported only)")
     if days_file == "dev":
         days = list(dev_days())
+        check_dev_days(days)
     else:
         days = Path(days_file).read_text().split()
-    test = Path("runs/test_days.txt")
-    used = set(test.read_text().split()) if test.exists() else set()
-    if used & set(days):
-        raise SystemExit(f"test days are not replayed again: {sorted(used & set(days))}")
-    look = {"20261214"}  # look days (Amendment 1 of the registration): read alone, never mixed in
-    if look & set(days) and set(days) - look:
-        raise SystemExit("a look day cannot be part of the registered read")
+        # replay() reuses existing parts, which could belong to another arrival mode.
+        if out.exists() or any(out.with_suffix(".parts").glob("*.parquet")):
+            raise SystemExit(f"{out} already holds a read or parts. Choose an unused output.")
+        claim_read(REPO, "time_left", arr, days, out, override_reread=override_reread)
     replay(out, grid=5, days=days, arr=arr)
 
 
@@ -697,8 +699,15 @@ def main(argv: list[str]) -> int:
         "prereg-table": prereg_table,
         "regime": regime,
     }
-    if len(argv) in (3, 4) and argv[0] == "prereg-run":
-        prereg_run(Path(argv[1]), argv[2], argv[3] if len(argv) == 4 else "time")
+    if len(argv) >= 3 and argv[0] == "prereg-run":
+        arr, override = read_options(argv[3:])
+        prereg_run(Path(argv[1]), argv[2], arr, override_reread=override)
+        return 0
+    if len(argv) in (2, 3) and argv[0] == "look":
+        arr = argv[2] if len(argv) == 3 else "time"
+        if arr not in ("time", "move"):
+            raise SystemExit("look arrivals: time or move")
+        replay(Path(argv[1]), grid=5, days=list(LOOK_DAYS), arr=arr)
         return 0
     if len(argv) != 2 or argv[0] not in commands:
         print(__doc__)
