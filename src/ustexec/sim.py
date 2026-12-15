@@ -515,6 +515,8 @@ class Sim:
     shadow_q: list[tuple[int, int, VOrder, int, int]] = field(default_factory=list)
     shadow_seq: int = 0
     rng: np.random.Generator = field(default_factory=lambda: np.random.default_rng(0))
+    stage_race: bool = False  # combine race_q with the active time-left threshold
+    every_event: bool = False  # decide even on an unchanged touch, independent of shared dirty
 
     def _lat(self, ts: int) -> int:
         """Delay from a decision on the book as of ``ts`` to its action reaching the exchange.
@@ -1741,6 +1743,16 @@ class Sim:
             return False
         return p.backoff_stay  # still backed off: optionally hold the lower price whatever opens
 
+    def _race_cross(self, o: VOrder, threshold_met: bool) -> bool | None:
+        """An 'or' miss leaves the policy's ordinary triggers to decide."""
+        p = o.policy
+        race = (self.race_now[0] if o.is_buy else self.race_now[1]) >= p.race_q
+        if p.race_mode == "replace":
+            return race
+        if p.race_mode == "and":
+            return race and threshold_met
+        return True if race else None
+
     def _cross_now(
         self, o: VOrder, ts: int, imb: float, far_q: int, far_px: int, own_px: int
     ) -> bool:
@@ -1766,6 +1778,10 @@ class Sim:
             for left_s, after_s, theta in p.cross_stages:
                 if theta < th and left <= int(left_s * 1e9) and since >= int(after_s * 1e9):
                     th = theta
+            if self.stage_race and p.race_q > 0:
+                decision = self._race_cross(o, imb >= th)
+                if decision is not None:
+                    return decision
             return imb >= th
         if p.early_s > 0 and ts - o.t_arr < int(p.early_s * 1e9) and imb < p.early_theta:
             return False
@@ -1780,13 +1796,9 @@ class Sim:
         if p.hold_front >= 0 and o.rest_px == own_px and o.ahead_qty <= p.hold_front:
             return False  # near the front of the queue: keep the priority
         if p.race_q > 0:
-            race = (self.race_now[0] if o.is_buy else self.race_now[1]) >= p.race_q
-            if p.race_mode == "replace":
-                return race
-            if p.race_mode == "and":
-                return race and imb >= p.theta
-            if race:
-                return True  # "or": fall through to the imbalance trigger below otherwise
+            decision = self._race_cross(o, imb >= p.theta)
+            if decision is not None:
+                return decision
         if p.flip_model is not None:
             mu, sd, coef, b = p.flip_model
             x = features(self.book, self.flow, o.is_buy, ts, self.last_move_ts, self.tick)
@@ -1868,7 +1880,7 @@ class Sim:
 
     def step(self, ts: int, tob_changed: bool) -> None:
         self.now = ts
-        if not tob_changed and not self.dirty and ts < self.next_pend:
+        if not self.every_event and not tob_changed and not self.dirty and ts < self.next_pend:
             return
         self.dirty = False
         nxt = self.shadow_q[0][0] if self.shadow_q else 1 << 62
@@ -1936,6 +1948,8 @@ def run(
     coalesce: bool = False,
     skip_aggr_fills: bool = False,
     recv_since: bool = False,
+    stage_race: bool = False,
+    every_event: bool = False,
 ) -> list[VOrder]:
     """Replay one instrument-day. ``arrivals`` = (ts_recv ns, is_buy, contracts), sorted by time.
 
@@ -1944,6 +1958,11 @@ def run(
     ``coalesce``: events that the feed delivered at the same receive time (one packet) are read
     together and decided on once, after the last of them, instead of once per event.
     ``recv_since``: see ``Sim.recv_since`` (off by default, so every stored result is unchanged).
+    ``stage_race``: combine a positive race_q with the active cross_stages threshold using
+    race_mode ("or", "and" or "replace"). By default staged policies ignore the race signal.
+    ``every_event``: decide at every exchange event end (packet end with coalesce), even if
+    the touch is unchanged. Otherwise a signal can be missed or seen only because another
+    order happened to wake the shared decision pass.
     ``skip_aggr_fills``: a Fill record that names the aggressor of its own event (a resting order
     that was modified to cross; about 0.8% of Fill records) is not a passive fill and is not
     passed to the fill model. Without it such a record can credit an order of ours that rests,
@@ -1974,6 +1993,8 @@ def run(
         ack_decide=ack_decide,
         wake_exact=wake_exact,
         recv_since=recv_since,
+        stage_race=stage_race,
+        every_event=every_event,
     )
     if cross is not None:
         sim.cross_ts, sim.cross_v = cross
