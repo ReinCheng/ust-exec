@@ -37,7 +37,7 @@ from ustexec.mbo import REPO
 
 CLOCK = REPO / "runs" / "playbook2"
 TICKS = REPO / "runs" / "playbook_tick"
-MODES = ("trade_mid", "trade", "move", "trade10")
+MODES = ("trade_mid", "trade", "move", "trade10", "move10")
 SLOT_NS = 120_000_000_000
 
 

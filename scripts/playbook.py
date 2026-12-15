@@ -625,6 +625,20 @@ def prereg(folder: Path, which: str, arr: str = "time") -> None:
         replay(folder, size_k, world, "final", 2, list(ROOTS), 1000, days, arr)
 
 
+def sign_p_weighted(d: pd.Series) -> float:
+    """As ``sign_p``, but for the order-weighted mean that ``boot`` and the point estimate use: each
+    day's sum is flipped and the statistic is the flipped total over all orders (Amendment 3: the
+    tick reads, where busy days carry more orders). Equals ``sign_p`` when days are equal in size."""
+    g = d.groupby(level="day")
+    tot, n = g.sum().to_numpy(), float(g.count().sum())
+    k = len(tot)
+    if k > 20:
+        raise ValueError("exact sign-flip test: at most 20 days")
+    signs = 1.0 - 2.0 * ((np.arange(1 << k)[:, None] >> np.arange(k)) & 1)
+    obs = tot.sum() / n
+    return float(((signs * tot).sum(axis=1) / n <= obs + 1e-15).mean())
+
+
 def sign_p(d: pd.Series) -> float:
     """One-sided exact sign-flip p-value by day for "the mean of ``d`` is below zero": the share
     of the 2^days assignments of a sign to each day's mean that give a mean at or below the one
@@ -660,7 +674,13 @@ def registered(folder: Path) -> None:
         w = wide(path)
         d = w[f"{rule_}@{allowed}"] - w[f"{base}@{allowed}"]
         lo, hi = boot(d)
-        rows.append((name, cell, rule_, base, allowed, mme, (float(d.mean()), lo, hi, sign_p(d))))
+        # tick reads (cells with an arrivals column other than the clock): order-weighted sign flip
+        weighted = (
+            "arr" in pq.read_schema(path).names
+            and str(pd.read_parquet(path, columns=["arr"])["arr"].iloc[0]) != "time"
+        )
+        pv = sign_p_weighted(d) if weighted else sign_p(d)
+        rows.append((name, cell, rule_, base, allowed, mme, (float(d.mean()), lo, hi, pv)))
     ps = sorted((r[6][3], i) for i, r in enumerate(rows) if r[6] is not None)
     holm: dict[int, float] = {}
     running = 0.0

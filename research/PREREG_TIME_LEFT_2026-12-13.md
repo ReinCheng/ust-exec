@@ -127,3 +127,34 @@ move`, then `prereg-table`; 17 days, 11,264 orders a cell; no hypothesis or cond
 **A third read, reported with no verdict**: mid-change ticks plus a uniform 0-10 s delay
 (`prereg-run runs/time_left/prereg_new_move10.parquet <days file> move10`). Its development values
 are appended below when its development run ends.
+
+Development values of the delayed read (`move10`, reported with no verdict; 17 days, 11,386
+orders a cell): H1 central +0.0145 [+0.0105, +0.0185] (+0.0140, +0.0147, +0.0147, +0.0147), R0
++0.0104 [+0.0066, +0.0141]; H2 +0.0000 [+0.0000, +0.0000]; H3 against B0 +0.0057 [+0.0037,
++0.0076] (+0.0016, +0.0097), against B1 +0.0047 [+0.0011, +0.0095] (+0.0077, +0.0017).
+
+## Amendment 3 (2026-12-14 night, before any session after 2026-12-13 was replayed)
+
+After an independent red-team review (`runs/swarm/`): the tick reads (`move`, `move10`) of this
+registration run on the **exchange clock** with exact wake-ups and an aggressor's own fill
+records skipped (the frozen configuration of `scripts/playbook.py`), not on the receive clock.
+On the receive clock an order that arrives just after a price move is queued ahead of orders the
+exchange had already accepted, a head start at exactly the moments tick sampling selects
+(`BEYOND_B1_2026-12-14.md` section 2). The clock read stays on the receive clock as registered on
+2026-12-13. The development values of Amendment 2 were computed on the receive clock; the
+exchange-clock values are appended below and replace them for H1m-H3m.
+
+Development values of the tick reads on the exchange clock (`prereg-run
+runs/time_left/prereg_dev_move_exch.parquet dev move` and `..._move10_exch.parquet dev move10`;
+17 days; these replace the Amendment 2 values for H1m-H3m):
+
+| | mid-change ticks (`move`, registered) | delayed ticks (`move10`, reported) |
+|---|---|---|
+| H1 central, mean of 2-30 min | +0.0114 [+0.0069, +0.0162] (+0.0103, +0.0117, +0.0118, +0.0118) | +0.0148 [+0.0110, +0.0184] |
+| H1 lower bound (R0) mean | +0.0038 [-0.0005, +0.0089] | +0.0094 [+0.0051, +0.0134] |
+| H2 candidate minus B1, 5-30 min | +0.0000 [+0.0000, +0.0000] | +0.0000 [+0.0000, +0.0000] |
+| H3 against B0, 30-60 s | +0.0030 [-0.0016, +0.0068] (+0.0004, +0.0056) | +0.0058 [+0.0036, +0.0082] |
+| H3 against B1, 30-60 s | +0.0022 [-0.0008, +0.0057] (+0.0042, +0.0002) | +0.0047 [+0.0011, +0.0093] |
+
+On mid-change ticks H1m and H2m would pass and **H3m would fail** on the development days (both
+intervals reach below zero), as on the receive clock: the exchange clock is not what made H3m fail.

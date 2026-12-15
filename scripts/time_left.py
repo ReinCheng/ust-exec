@@ -80,7 +80,7 @@ from replay_b0 import arrivals
 from ticks import arrivals_on_ticks, keep_rate
 
 from ustexec.lifetime import dev_days, lots_for
-from ustexec.mbo import load_day
+from ustexec.mbo import load_day, load_event_ts
 from ustexec.rules import TICK, rule
 from ustexec.sim import Policy, VOrder, run
 
@@ -256,6 +256,18 @@ def one(job: tuple[str, str, str, int, str, float]) -> str:
         else arrivals_on_ticks(day, root, arr, rate, lots),
         {1: policies, 2: policies2, 3: policies3, 4: policies4, 5: policies5}[grid](root),
         latency_ns=1_000_000,
+        # Amendment 3 (2026-12-14): the tick reads run on the exchange clock (the frozen
+        # configuration of scripts/playbook.py); the clock read stays on the receive clock as
+        # registered on 2026-12-13.
+        **(
+            {}
+            if arr == "time"
+            else {
+                "ts_event": load_event_ts(day, f"{root}.v.0"),
+                "wake_exact": True,
+                "skip_aggr_fills": True,
+            }
+        ),
     )
     d = pd.DataFrame(_rows(day, root, orders), columns=COLS)
     tmp = part.with_suffix(".tmp")

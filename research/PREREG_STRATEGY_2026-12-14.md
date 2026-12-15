@@ -132,3 +132,28 @@ rather than within a millisecond; arriving exactly at the tick partly credits th
 short queue of a level that has just formed (`research/ARRIVALS_2026-12-14.md` section 4).
 `playbook.py prereg runs/prereg_strategy_fresh_move10 fresh move10`. Its development values are
 appended below when its development cells end.
+
+## Amendment 3 (2026-12-14 night, before any session after 2026-12-13 was replayed)
+
+After an independent red-team review (Antigravity, Gemini 4 Neon XHigh; `runs/swarm/`):
+- **The sign-flip test of the tick reads is order-weighted** (`playbook.sign_p_weighted`): each
+  day's SUM of paired differences is flipped and the statistic is the flipped total over all
+  orders, the same estimand as the point estimate and the interval (`boot`), which weight orders.
+  On the clock read every day has the same number of orders and the two tests coincide; it stays
+  as registered. On tick reads busy days carry more orders, and the day-mean test would answer a
+  different question than the interval. The development values of Amendment 2 are unchanged in
+  sign and significance under the weighted test (reported below).
+- Known replay limits disclosed before the read, not changed: decisions of the time-left stages in
+  the first milliseconds after an arrival compare the exchange clock with the arrival's receive
+  time, so the stages can be off for those first events (it does not touch the registered
+  30-minute hypotheses); a deadline is taken at the first event after it; a re-join after a
+  missed cross has no downlink delay (slightly favours B0); the conserved-volume stress charges
+  passive clips but not the far side of crosses (slightly favours B0 against B2v).
+  Measured for the first of these (`scripts/recv_since_check.py`, 30 s allowed, development days,
+  B2 minus B0 with the stages off / on the receive clock): on mid-change ticks 25k +0.0030 ->
+  +0.0014, 50k +0.0027 -> +0.0004, 1k -0.0004 -> -0.0004; on the clock unchanged. The option
+  `run(recv_since=True)` exists but the registered reads keep the code path as registered.
+
+Development values of the tick read under the weighted test: H1m p 0.00001 (Holm 0.00002), H2m p
+0.00001 (Holm 0.00002), H3m p 0.00261 (Holm 0.00261; day-mean test 0.00092); means and intervals
+as in Amendment 2. All three would pass.

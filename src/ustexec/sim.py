@@ -493,6 +493,11 @@ class Sim:
     # Decide again as soon as an action has reached the exchange, on the book known then, instead
     # of at the next market event (option; a review found the wait handicaps a rule that chases)
     ack_decide: bool = False
+    # Time since arrival on the receive clock in the time-left stages (option, default off; found by
+    # the 2026-12-14 red team): on the exchange clock ``ts`` is the engine's time, which for the
+    # first events after an arrival can be earlier than the arrival's receive time, so the stages
+    # read a negative time since arrival and stay off for those events.
+    recv_since: bool = False
     # A wake-up (``VOrder.wake_t``) is decided at its own time on the book before the next event,
     # instead of after the first event at or after it has been applied (option; a review noted
     # that the event-driven form lets the hold's queue check see one more event).
@@ -1755,7 +1760,7 @@ class Sim:
         if o.switched:
             return imb >= p.switch_theta
         if p.cross_stages:
-            since = ts - o.t_arr
+            since = (self.recv_now if self.recv_since and self.recv_now else ts) - o.t_arr
             left = int(p.horizon_s * 1e9) - since
             th = p.theta
             for left_s, after_s, theta in p.cross_stages:
@@ -1930,6 +1935,7 @@ def run(
     wake_exact: bool = False,
     coalesce: bool = False,
     skip_aggr_fills: bool = False,
+    recv_since: bool = False,
 ) -> list[VOrder]:
     """Replay one instrument-day. ``arrivals`` = (ts_recv ns, is_buy, contracts), sorted by time.
 
@@ -1937,6 +1943,7 @@ def run(
     to the exchange clock: see the module docstring. ``ack_decide``, ``wake_exact``: see ``Sim``.
     ``coalesce``: events that the feed delivered at the same receive time (one packet) are read
     together and decided on once, after the last of them, instead of once per event.
+    ``recv_since``: see ``Sim.recv_since`` (off by default, so every stored result is unchanged).
     ``skip_aggr_fills``: a Fill record that names the aggressor of its own event (a resting order
     that was modified to cross; about 0.8% of Fill records) is not a passive fill and is not
     passed to the fill model. Without it such a record can credit an order of ours that rests,
@@ -1966,6 +1973,7 @@ def run(
         rng=np.random.default_rng(seed),
         ack_decide=ack_decide,
         wake_exact=wake_exact,
+        recv_since=recv_since,
     )
     if cross is not None:
         sim.cross_ts, sim.cross_v = cross

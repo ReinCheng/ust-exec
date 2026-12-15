@@ -113,3 +113,13 @@ def test_a_look_day_is_never_part_of_a_registered_read(
     monkeypatch.setattr(P, "REPO", tmp_path)
     with pytest.raises(SystemExit, match="look days"):
         P.prereg(tmp_path / "out", "fresh", "move")
+
+
+def test_weighted_sign_flip_matches_the_order_weighted_mean() -> None:
+    # equal days: identical to the day-mean test
+    s = _series({"a": [-1.0, -1.0], "b": [-2.0, 0.0], "c": [0.5, -0.5]})
+    assert P.sign_p_weighted(s) == P.sign_p(s)
+    # unequal days: a big negative day dominates the order-weighted mean but not the day mean
+    t = _series({"a": [-1.0] * 9, "b": [2.0], "c": [1.0]})
+    assert t.mean() < 0
+    assert P.sign_p_weighted(t) < P.sign_p(t)

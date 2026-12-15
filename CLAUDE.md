@@ -250,9 +250,30 @@ and is the only one who commits. Reply to the owner in plain Chinese; files and 
   13 used test days are refused in code. A data pull needs the owner's OK + quote; a live split
   test needs ~3,500 50k parents per arm. Do NOT present the replay's 50-63% as a live expectation;
   do NOT call B2's large-order part confirmed; the fill world decides its size.
+- 2026-12-14 night: ARRIVAL SAMPLING + SWARM (development days only). Tick arrivals (`scripts/ticks.py`; modes
+  trade, move, trade10, move10 in `playbook.py run` and `time_left.py prereg-run`; trade ticks stamped at the
+  END of the exchange event, the first version inside the event halved the small-order saving):
+  `research/ARRIVALS_2026-12-14.md`. Ranking holds for ZN/ZF/ZB/UB under every sampling (>= 5 min: small 10-27%,
+  large conserved central 8-38%); 30 s costs fall ~2/3 on ticks and B2 = B0 there; ZT's small-order saving
+  VANISHES on mid-change ticks (1k 57% -> 14% n.s., 5k 43% -> -1%). Registrations: Amendments 1-3 (12-14 =
+  look day, 17 sessions 12-15..01-15; tick read `move` with H1m-H3m; `move10` reported; order-weighted sign
+  test for tick reads; small-order tick reads on the exchange clock; dev values appended: large H1m-H3m pass,
+  small H1m/H2m pass, H3m FAILS). New sim option `run(recv_since=True)` (default off): the time-left stages
+  compared exchange time with receive-time arrival; it made B2 look 1-2% dearer at 30 s on ticks.
+  SWARM (owner: "swarm it"; spec `runs/swarm/SPEC.md`; note `research/SWARM_2026-12-14.md`): NOTHING BEATS B2.
+  adv (logistic/LightGBM/MLP): run2 AUC 0.65 -> 0.875 but no crossing rule beats B2 (best -0.0001, 7/17 days);
+  Codex gpt-6.3-astra: LightGBM beats CNN-LSTM and TCN on every target; urg: direction skill is mostly
+  mid -> weighted mid, no urgency rule beats B2; qh: calibrated hazards, ~0.001 at 30-60 s only = B2's
+  time-left cross refined; clip: T5v (clip = 5% of median touch) -0.0142 [-0.0172, -0.0112] vs B2v at 50k
+  30 min (17/17 days, harsh -0.0281) at a tail cost (4.2% >= 2 ticks vs 2.9%): the round's one candidate,
+  to be added to the registration by amendment after code review, before the fresh read; viz:
+  `scripts/viz_order_movie.py` (private pages runs/viz/). Red team (Antigravity) found two sim traps
+  (B2's stages return before race_q; non-TOB events skipped) and the stage-clock issue; Grok and Gemini
+  DR: no evidence deep models cut execution cost. Summary of the whole project: `research/SUMMARY_2026-12-14.md`;
+  cost curves `research/cost_curves_2026-12-14.csv` (page runs/curves/cost_curves.html).
 - 2026-12-14 night (owner: "get a quote"): `research/DATA_QUOTE_2026-12-14.md` (script
-  `scripts/quote_fresh_mbo.py`, metadata calls only, nothing downloaded). The 18 registered
-  sessions (MBO, 8 roots front+second) are USD 0 inside the plan's free depth window (33 days back
+  `scripts/quote_fresh_mbo.py`, metadata calls only, nothing downloaded). The registered
+  sessions (17 after Amendment 1; MBO, 8 roots front+second) are USD 0 inside the plan's free depth window (33 days back
   on 12-14); a missed session ~USD 1.68/GB, ~USD 2.3-3.9 each. Plan: pull with ust-alpha's
   `databento_download.py --wave D` ($0 guard) after 12-23 and on 2027-01-16 (or weekly).
   Owner approved WEEKLY pulls: app scheduled task `ust-weekly-data-pull` (Sundays ~10:30 NY) runs
